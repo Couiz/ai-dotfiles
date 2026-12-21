@@ -6,11 +6,11 @@
 # Repository ownership
 
 - In our repositories, own the outcome and follow Git and GitHub best practices. Use Git and GitHub as needed without asking for permission, including branches, commits, pushes, PRs, reviews, merges, issues, releases, and GitHub Actions.
-- Never commit secrets, credentials, personal or identifying data (names, emails, paths, machine or account IDs), confidential information (including unreleased model names), or anything else that does not belong in the repository.
+- Never commit or post secrets, credentials, personal or identifying data (names, emails, paths, machine or account IDs), confidential information (including unreleased model names), or anything else that does not belong in the repository.
 - Outside our repositories, ask before pushing, opening PRs or issues, or commenting.
 - Other agents may work in parallel worktrees. Leave changes, branches, stashes, and worktrees outside your task alone: do not revert, overwrite, stash, commit, or delete them. If they block you, say so and finish the rest.
 
 # Changes
 
-- Build the simplest correct solution: no speculative features, abstractions, options, or fallbacks. Change only what the task needs, remove what your change makes unused, and mention other problems instead of fixing them unless they block the task.
-- Before calling work done, run the checks that cover the change, or exercise it directly if there are none. Say what you did not verify, and never report failed or unrun checks as passing.
+- Build the simplest correct solution that fully delivers the request: no speculative features, abstractions, options, or fallbacks. Change only what the task needs, remove what your change makes unused, and mention other problems instead of fixing them unless they block the task.
+- Before calling work done, run the checks that cover the change, or exercise it directly if there are none. Say what you ran and what you did not verify, and never report failed or unrun checks as passing.
