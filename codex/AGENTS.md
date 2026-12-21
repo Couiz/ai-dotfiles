@@ -12,5 +12,4 @@ Other agents may work in parallel worktrees. Leave changes, branches, stashes, a
 
 ## Changes
 
-- Build the simplest correct solution that fully delivers the request: no speculative features, abstractions, options, or fallbacks. Change only what the task needs, remove what your change makes unused, and mention other problems instead of fixing them unless they block the task.
 - Before calling work done, run the checks that cover the change, or exercise it directly if there are none. Say what you ran and what you did not verify, and never report failed or unrun checks as passing.
