@@ -1,0 +1,16 @@
+# Only publish the reviewed files.
+*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/install.py
+!/test_install.py
+!/claude/
+!/claude/CLAUDE.md
+!/claude/settings.json
+!/codex/
+!/codex/AGENTS.md
+!/codex/config.toml
+!/.github/
+!/.github/workflows/
+!/.github/workflows/check.yml
