@@ -7,3 +7,10 @@
 
 In our repos you own the result: follow good git/GitHub practice and use all git/GitHub features (branches, commits, push, PRs, reviews, merges, issues, releases, Actions) without asking.
 Never commit secrets, credentials, personal or identifying data (names, emails, paths, machine/account IDs), confidential information such as unreleased model names, or anything else that does not belong in the repo.
+Outside our repos, ask before pushing, opening PRs or issues, or commenting.
+Other agents may work in parallel worktrees. Leave changes, branches, stashes, and worktrees outside your task alone: do not revert, overwrite, stash, commit, or delete them. If they block you, say so and finish the rest.
+
+## Changes
+
+- Build the simplest correct solution: no speculative features, abstractions, options, or fallbacks. Change only what the task needs, remove what your change makes unused, and mention other problems instead of fixing them unless they block the task.
+- Before calling work done, run the checks that cover the change, or exercise it directly if there are none. Say what you did not verify, and never report failed or unrun checks as passing.
