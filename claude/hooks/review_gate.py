@@ -27,16 +27,23 @@ SENSITIVE = re.compile(
 )
 WORD_START = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 DOCS = re.compile(r"\.(md|mdx|txt)$", re.IGNORECASE)
-SHELLS = {"bash", "sh", "zsh", "eval", "pwsh", "powershell", "cmd", "wsl"}
 VALUE_FLAG = re.compile(r"-[a-zA-Z]*[bFtA]|--(body|body-file|subject|author-email)|\d*(>>?|<)")
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
-COMMENT = re.compile(r"""('[^']*'|"(?:\\.|[^"\\])*")|(?<![^\s;&|()])#[^\n]*""", re.DOTALL)
-SHELL_HEREDOC = re.compile(r"\b(bash|sh|zsh)\b[^\n]*<<")
-MERGE_TEXT = r"gh(\.exe)?\s+pr\s+merge\b"
+MERGE = r"\bgh(?:\.exe)?\s+pr\s+(?:-\S+\s+\S+\s+)?merge\b"
+# The only accepted form: an optional `cd <folder>`, then the merge.
+PLAIN_MERGE = re.compile(
+    r"""\s*(?:(?:cd|Set-Location)\s+("[^"$`]*"|'[^']*'|[^\s;&|"'$`]+)\s*(?:&&|;|\n)\s*)?(""" + MERGE + ".*)",
+    re.DOTALL | re.IGNORECASE,
+)
+# With these, quoted text can run as code.
+RUNS_TEXT = re.compile(r"\$\(|`|<<|\b(bash|sh|zsh|eval|pwsh|powershell|cmd|wsl|ssh|xargs)\b", re.IGNORECASE)
+COMMENT = r"(?<![^\s;&|()])#[^\n]*"
+QUOTED = re.compile(r"""\\.|(?P<quoted>'[^']*'|"(?:\\.|[^"\\])*")|(""" + COMMENT + ")", re.DOTALL)
+QUOTED_POWERSHELL = re.compile(r"""(?P<quoted>'[^']*'|"[^"]*")|(""" + COMMENT + ")")
 UNCLEAR = (
     "Merge stopped: the review gate cannot tell which commit this merges. Run "
     "`gh pr merge <PR URL> --match-head-commit <full head SHA>` as its own command with literal values. "
-    "Only `cd <folder> &&` may come before it."
+    "Only `cd <folder> &&` may come before it. If you only mention the command, put that text in a file "
+    "with your edit tool and pass the file, for example with `git commit -F` or `--body-file`."
 )
 UNKNOWN = re.compile(r"Could not resolve to|no pull requests found|No commit found|HTTP 404|HTTP 422", re.IGNORECASE)
 
@@ -57,62 +64,44 @@ def gh(*args, cwd=None):
     return result.stdout
 
 
-def split(command, escapes):
-    """Split shell text into simple commands, each a list of words."""
-    command = HEREDOC.sub(r"\3", command.replace("\r\n", "\n")).replace("\\\n" if escapes else "`\n", " ")
-    command = COMMENT.sub(lambda match: match[1] or "", command)
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
-    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
-    if not escapes:
-        lexer.escape = ""
-    commands = [[]]
-    for word in lexer:
-        if word and not word.strip(";&|()\n"):
-            commands.append([])
-        else:
-            commands[-1].append(word)
-    return [words for words in commands if words]
-
-
-def program_of(word):
-    return re.split(r"[/\\]", word)[-1].lower().removesuffix(".exe")
+def without_quotes(command, escapes):
+    """Drop quoted text. Keep comments, but not their quotes, so an apostrophe there pairs with nothing."""
+    def replace(match):
+        if match["quoted"]:
+            return " _ "
+        return re.sub("[\"']", "", match[0])
+    return (QUOTED if escapes else QUOTED_POWERSHELL).sub(replace, command)
 
 
 def find_merge(command, cwd, escapes=True):
-    """Return (selector, repo, sha, cwd) for a `gh pr merge` command, or None when there is none."""
-    if "merge" not in command:
+    """Return (selector, repo, sha, cwd) for a plain merge, None without one, and raise Unclear when in doubt."""
+    command = command.replace("\r\n", "\n").replace("\\\n" if escapes else "`\n", " ")
+    if not re.search(MERGE, command):
         return None
-    if SHELL_HEREDOC.search(command) and re.search(MERGE_TEXT, command):
+    plain = PLAIN_MERGE.fullmatch(command)
+    visible = command if RUNS_TEXT.search(command) and not plain else without_quotes(command, escapes)
+    merges = len(re.findall(MERGE, visible))
+    if not merges:
+        return None  # Only mentioned in quotes.
+    if not plain or merges > 1:
         raise Unclear
-    try:
-        commands = split(command, escapes)
-    except ValueError:
-        if re.search(MERGE_TEXT, command):
-            raise Unclear from None
-        return None
 
-    found = None
-    for index, words in enumerate(commands):
-        program = program_of(words[0])
-        if program == "gh":
-            merge = parse_gh(words[1:])
-            if not merge:
-                continue
-            # Anything that runs first, such as a push, could change what gets merged.
-            before = commands[:index]
-            if found or len(before) > 1 or (before and before[0][0].lower() not in ("cd", "set-location")):
-                raise Unclear
-            found = (*merge, os.path.join(cwd, folder(before[0][-1])) if before else cwd)
-            continue
-        text = " ".join(words)
-        if re.search(r"\$\([^()]*" + MERGE_TEXT, text):
-            raise Unclear
-        if program not in ("echo", "printf"):
-            if SHELLS.isdisjoint(map(program_of, words)):  # Quoted text is only a mention unless a shell runs it.
-                text = " ".join(word for word in words if " " not in word)
-            if re.search(r"\b" + MERGE_TEXT, text):
-                raise Unclear
-    return found
+    lexer = shlex.shlex(plain[2], posix=True, punctuation_chars=";&|()\n")
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
+    if not escapes:
+        lexer.escape = ""
+    words = []
+    try:
+        for word in lexer:
+            if word and not word.strip(";&|()\n"):
+                break
+            words.append(word)
+    except ValueError:
+        raise Unclear from None
+    merge = parse_gh(words[1:])
+    if merge and plain[1]:
+        cwd = os.path.join(cwd, folder(plain[1].strip("\"'")))
+    return (*merge, cwd) if merge else None
 
 
 def folder(path):

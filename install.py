@@ -3,6 +3,7 @@
 import argparse
 import json
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -92,7 +93,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="write changes and back up originals")
     try:
-        subprocess.run(["python", "-c", "import sys; sys.exit(sys.version_info < (3, 11))"], check=True)
+        subprocess.run([shutil.which("python") or "python", "-c", "import sys; sys.exit(sys.version_info < (3, 11))"], check=True)
     except (OSError, subprocess.CalledProcessError):
         sys.exit("The review gate needs `python` 3.11+ on PATH. On Ubuntu, install python-is-python3.")
     install(Path.home(), parser.parse_args().apply)

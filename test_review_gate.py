@@ -108,11 +108,12 @@ class GateTest(unittest.TestCase):
             "gh pr merge",
             "gh pr merge -s -d 5 2>&1 | tail -3",
             "cd . && gh pr merge 5 --auto && git pull",
+            'cd "claude"\ngh pr merge 5',
             "gh pr merge 5 -t \"it's done\"",
             "gh.exe pr merge 5",
-            "gh pr merge --squash # merge it",
-            "# don't wait\ngh pr merge 5\n# it's done",
+            "gh pr -R o/r merge 5",
             "gh pr merge 5 -F - <<'EOF'\nit's merged\nEOF",
+            "gh pr merge 5 --body 'Use gh pr merge with sh'",
         ):
             with self.subTest(command):
                 self.assertIn("no recorded review", self.reason(command))
@@ -120,10 +121,8 @@ class GateTest(unittest.TestCase):
     def test_leaves_other_commands_alone(self):
         for command in (
             "ls", "git merge main", "gh pr view 5", "gh pr merge --help", "gh pr merge 5 --disable-auto",
-            'git commit -m "Gate gh pr merge"', "echo gh pr merge 5", "rg 'gh pr merge' docs",
-            "cat > x <<EOF\ngh pr merge 5\nEOF", "git commit -m 'merge", "",
-            'gh pr create --body "Stops \\`gh pr merge\\` early"',
-            "git commit -m \"$(cat <<'EOF'\nStop gh pr merge\nEOF\n)\"",
+            'git commit -m "Gate gh pr merge #12"', "rg 'gh pr merge' docs", "git commit -m 'merge", "",
+            "git commit -m 'Move gh pr merge' && git push # don't wait",
         ):
             with self.subTest(command):
                 self.assertIsNone(self.run_hook(command))
@@ -134,7 +133,7 @@ class GateTest(unittest.TestCase):
     def test_selector_repo_and_folder(self):
         for command in ("gh pr merge -R o/r --body 'x y' my-branch", "gh pr merge my-branch -Ro/r",
                         "gh pr merge -sb 'Ship it' my-branch --repo o/r",
-                        "cd $DIR && gh pr merge my-branch \\\n  --repo=o/r"):
+                        "cd missing && gh pr merge my-branch \\\n  --repo=o/r"):
             with self.subTest(command):
                 self.calls.clear()
                 self.reason(command)
@@ -157,8 +156,12 @@ class GateTest(unittest.TestCase):
             'echo "$(gh pr merge 5)"', "timeout 9 gh pr merge 5 # don't wait",
             "echo 5 | xargs gh pr merge", "timeout 60 gh pr merge 5", "GH_TOKEN=$T gh pr merge 5",
             "until gh pr merge 5; do sleep 9; done", "if gh pr merge 5; then ls; fi", 'bash -lc "gh pr merge 5"',
-            'x="$(gh pr merge 5)"', "$r = gh pr merge 5", "cd $DIR && gh pr merge", "cd missing && gh pr merge 5",
-            "gh pr merge 5 -b 'oops",
+            'x="$(gh pr merge 5)"', "$r = gh pr merge 5", "cd $DIR && gh pr merge 5", "cd missing && gh pr merge 5",
+            "gh pr merge 5 -b 'oops", "GH_TOKEN=x gh pr merge 5", "echo gh pr merge 5",
+            "# don't wait\ngh pr merge 5\n# it's done", "# merge now \\\ngh pr merge 5",
+            'git commit -m "$(echo "Fix #12")" && gh pr merge 5', "git add issue\\ #1.txt && gh pr merge 5",
+            "git commit -m $'it\\'s #1' && gh pr merge 5", 'echo \\" ; gh pr merge 5 ; echo \\"',
+            "cat <<'EOF' | bash\ngh pr merge 5\nEOF", 'out="$(cd $(pwd) && gh pr merge 5)"', "x=`gh pr merge 5`",
         ):
             with self.subTest(command):
                 self.assertIn("as its own command", self.reason(command))
@@ -183,6 +186,8 @@ class GateTest(unittest.TestCase):
         self.assertIn("as its own command", self.reason({}, tool="mcp__t3-code__pull_request_merge"))
 
     def test_powershell_paths(self):
+        hidden = 'git -C "C:\\repo\\" status; gh pr merge 5 --body "x"'
+        self.assertIn("as its own command", self.reason(hidden, tool="PowerShell"))
         with mock.patch.object(gate.os.path, "isdir", return_value=True):
             self.assertIn(OLD, self.reason("cd C:\\work\\repo; gh pr merge `\n  5", tool="PowerShell"))
         args, cwd = self.calls[0]
