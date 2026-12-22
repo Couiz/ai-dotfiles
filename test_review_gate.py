@@ -111,7 +111,7 @@ class GateTest(unittest.TestCase):
             'cd "claude"\ngh pr merge 5',
             "gh pr merge 5 -t \"it's done\"",
             "gh.exe pr merge 5",
-            "gh pr -R o/r merge 5",
+            "gh pr -R o/r merge 5", "gh pr --repo=o/r merge 5", "gh pr -Ro/r merge 5",
             "gh pr merge 5 -F - <<'EOF'\nit's merged\nEOF",
             "gh pr merge 5 --body 'Use gh pr merge with sh'",
         ):
@@ -122,6 +122,7 @@ class GateTest(unittest.TestCase):
         for command in (
             "ls", "git merge main", "gh pr view 5", "gh pr merge --help", "gh pr merge 5 --disable-auto",
             'git commit -m "Gate gh pr merge #12"', "rg 'gh pr merge' docs", "git commit -m 'merge", "",
+            "grep -n 'gh pr merge' scripts/release.sh", "gh pr list --search merge", 'gh pr comment 5 -b "merge it"',
             "git commit -m 'Move gh pr merge' && git push # don't wait",
         ):
             with self.subTest(command):
@@ -159,6 +160,9 @@ class GateTest(unittest.TestCase):
             'x="$(gh pr merge 5)"', "$r = gh pr merge 5", "cd $DIR && gh pr merge 5", "cd missing && gh pr merge 5",
             "gh pr merge 5 -b 'oops", "GH_TOKEN=x gh pr merge 5", "echo gh pr merge 5",
             "# don't wait\ngh pr merge 5\n# it's done", "# merge now \\\ngh pr merge 5",
+            "gh pr merge 5 # no --disable-auto", f"gh pr merge 5 # --match-head-commit {OLD}",
+            f"gh pr merge 5 --match-head-commit {OLD} && bash -c 'gh pr merge 6'", '"/usr/bin/gh" pr merge 5',
+            "gh pr merge --help; gh pr merge 6", "git commit -m $'it\\'s' && gh pr merge 5 -t 'Ship it'",
             'git commit -m "$(echo "Fix #12")" && gh pr merge 5', "git add issue\\ #1.txt && gh pr merge 5",
             "git commit -m $'it\\'s #1' && gh pr merge 5", 'echo \\" ; gh pr merge 5 ; echo \\"',
             "cat <<'EOF' | bash\ngh pr merge 5\nEOF", 'out="$(cd $(pwd) && gh pr merge 5)"', "x=`gh pr merge 5`",
@@ -186,6 +190,8 @@ class GateTest(unittest.TestCase):
         self.assertIn("as its own command", self.reason({}, tool="mcp__t3-code__pull_request_merge"))
 
     def test_powershell_paths(self):
+        quoted = '& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 5'
+        self.assertIn("as its own command", self.reason(quoted, tool="PowerShell"))
         hidden = 'git -C "C:\\repo\\" status; gh pr merge 5 --body "x"'
         self.assertIn("as its own command", self.reason(hidden, tool="PowerShell"))
         with mock.patch.object(gate.os.path, "isdir", return_value=True):
@@ -227,6 +233,7 @@ class CommandTest(unittest.TestCase):
             shells = [["cmd", "/c"], ["powershell", "-NoProfile", "-Command"]] if os.name == "nt" else [["sh", "-c"]]
             for module in ("json", "runpy", "shlex"):
                 Path(home, module + ".py").write_text("raise SystemExit('loaded from the project')")
+            env["PYTHONPATH"] = home
             missing = {**env, "HOME": home + "x", "USERPROFILE": home + "x"}
             for name in ("claude/settings.json", "codex/hooks.json"):
                 group, = json.loads((ROOT / name).read_text())["hooks"]["PreToolUse"]

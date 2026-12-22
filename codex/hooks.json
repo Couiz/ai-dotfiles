@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -c \"import sys; sys.path[:] = [p for p in sys.path if p]; sys.argv[1:] = ['hook', 'codex']; import os, runpy; runpy.run_path(os.path.expanduser('~/.claude/hooks/review_gate.py'), run_name='__main__')\"",
+            "command": "python -E -c \"import sys; sys.path[:] = [p for p in sys.path if p]; sys.argv[1:] = ['hook', 'codex']; import os, runpy; runpy.run_path(os.path.expanduser('~/.claude/hooks/review_gate.py'), run_name='__main__')\"",
             "timeout": 40,
             "statusMessage": "Checking for a pull request merge"
           }

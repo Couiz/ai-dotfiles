@@ -28,14 +28,15 @@ SENSITIVE = re.compile(
 WORD_START = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 DOCS = re.compile(r"\.(md|mdx|txt)$", re.IGNORECASE)
 VALUE_FLAG = re.compile(r"-[a-zA-Z]*[bFtA]|--(body|body-file|subject|author-email)|\d*(>>?|<)")
-MERGE = r"\bgh(?:\.exe)?\s+pr\s+(?:-\S+\s+\S+\s+)?merge\b"
+FLAGS = r"""["']?\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*["']?"""
+MERGE = r"\bgh(?:\.exe)?" + FLAGS + "pr" + FLAGS + r"merge\b"
 # The only accepted form: an optional `cd <folder>`, then the merge.
 PLAIN_MERGE = re.compile(
     r"""\s*(?:(?:cd|Set-Location)\s+("[^"$`]*"|'[^']*'|[^\s;&|"'$`]+)\s*(?:&&|;|\n)\s*)?(""" + MERGE + ".*)",
     re.DOTALL | re.IGNORECASE,
 )
 # With these, quoted text can run as code.
-RUNS_TEXT = re.compile(r"\$\(|`|<<|\b(bash|sh|zsh|eval|pwsh|powershell|cmd|wsl|ssh|xargs)\b", re.IGNORECASE)
+RUNS_TEXT = re.compile(r"\$[('\"]|`|<<|(?<![\w.])(bash|sh|zsh|eval|pwsh|powershell|cmd|wsl|ssh|xargs)\b", re.IGNORECASE)
 COMMENT = r"(?<![^\s;&|()])#[^\n]*"
 QUOTED = re.compile(r"""\\.|(?P<quoted>'[^']*'|"(?:\\.|[^"\\])*")|(""" + COMMENT + ")", re.DOTALL)
 QUOTED_POWERSHELL = re.compile(r"""(?P<quoted>'[^']*'|"[^"]*")|(""" + COMMENT + ")")
@@ -64,11 +65,18 @@ def gh(*args, cwd=None):
     return result.stdout
 
 
+def program_of(word):
+    return re.split(r"[/\\]", word)[-1].lower().removesuffix(".exe")
+
+
 def without_quotes(command, escapes):
     """Drop quoted text. Keep comments, but not their quotes, so an apostrophe there pairs with nothing."""
     def replace(match):
         if match["quoted"]:
-            return " _ "
+            text = match["quoted"][1:-1]
+            if program_of(text) == "gh":
+                return "gh"
+            return "_" if re.search(r"\s", text) else text  # A quoted single word is still a word.
         return re.sub("[\"']", "", match[0])
     return (QUOTED if escapes else QUOTED_POWERSHELL).sub(replace, command)
 
@@ -76,15 +84,15 @@ def without_quotes(command, escapes):
 def find_merge(command, cwd, escapes=True):
     """Return (selector, repo, sha, cwd) for a plain merge, None without one, and raise Unclear when in doubt."""
     command = command.replace("\r\n", "\n").replace("\\\n" if escapes else "`\n", " ")
-    if not re.search(MERGE, command):
+    if not re.search(MERGE, command, re.IGNORECASE):
         return None
     plain = PLAIN_MERGE.fullmatch(command)
-    visible = command if RUNS_TEXT.search(command) and not plain else without_quotes(command, escapes)
-    merges = len(re.findall(MERGE, visible))
-    if not merges:
+    if not plain:
+        if RUNS_TEXT.search(command) or re.search(MERGE, without_quotes(command, escapes), re.IGNORECASE):
+            raise Unclear
         return None  # Only mentioned in quotes.
-    if not plain or merges > 1:
-        raise Unclear
+    if re.search(COMMENT, without_quotes(plain[2], escapes)):
+        raise Unclear  # Quotes are gone after lexing, so a comment would look like arguments.
 
     lexer = shlex.shlex(plain[2], posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
@@ -98,6 +106,8 @@ def find_merge(command, cwd, escapes=True):
             words.append(word)
     except ValueError:
         raise Unclear from None
+    if re.search(MERGE, lexer.instream.read(), re.IGNORECASE):
+        raise Unclear
     merge = parse_gh(words[1:])
     if merge and plain[1]:
         cwd = os.path.join(cwd, folder(plain[1].strip("\"'")))
