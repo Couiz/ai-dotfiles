@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Stands in front of the Windows Sandbox CLI in WSL and prevents two hangs:
+# - The sandbox service inherits the folder of the first call and loops forever
+#   if that is a Linux folder.
+# - The service exits about 10 seconds after its last call. A call at that
+#   moment waits 30 seconds for nothing.
+# Notes go to stderr, so the output of wsb.exe stays the same.
+
+pause=15
+last_stop=~/.cache/wsb-last-stop
+
+real=
+while IFS= read -r -d : dir; do
+  if [[ -x $dir/wsb.exe && ! $dir/wsb.exe -ef $0 ]]; then
+    real=$dir/wsb.exe
+    break
+  fi
+done <<<"$PATH:"
+if [[ -z $real ]]; then
+  echo "wsb: Windows Sandbox CLI not found in PATH" >&2
+  exit 127
+fi
+
+if [[ ! $PWD/ =~ ^/mnt/[a-z]/ ]]; then
+  cd /mnt/c || exit
+  echo "wsb: called from a Linux folder, which hangs Windows Sandbox. Ran it from /mnt/c instead. Next time: cd /mnt/c && wsb.exe ..." >&2
+fi
+
+if [[ -e $last_stop ]]; then
+  wait=$((pause - $(date +%s) + $(stat -c %Y "$last_stop")))
+  if ((wait > 0 && wait <= pause)); then
+    echo "wsb: waiting $wait s, because a call within $pause s after 'wsb.exe stop' can hang." >&2
+    sleep "$wait"
+  fi
+fi
+
+if [[ ${1-} != stop ]]; then
+  exec "$real" "$@"
+fi
+"$real" "$@"
+code=$?
+mkdir -p "${last_stop%/*}"
+touch "$last_stop"
+exit "$code"

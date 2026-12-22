@@ -14,3 +14,6 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/check.yml
+!/wsl/
+!/wsl/wsb.exe
+!/test_wsb.py
