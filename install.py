@@ -1,13 +1,16 @@
-"""Install the four portable files. Preview by default."""
+"""Install the portable files. Preview by default."""
 
 import argparse
 import json
+import platform
 import tempfile
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 FILES = ("claude/CLAUDE.md", "claude/settings.json", "codex/AGENTS.md", "codex/config.toml")
+WSL_FILES = {"wsl/wsb.exe": ".local/bin/wsb.exe"}
+IS_WSL = "microsoft" in platform.release().lower()
 
 
 def merge(current, settings):
@@ -20,11 +23,12 @@ def merge(current, settings):
     return result
 
 
-def install(home, apply=False):
+def install(home, apply=False, wsl=IS_WSL):
     home = home.resolve()
+    files = {name: "." + name for name in FILES} | (WSL_FILES if wsl else {})
     changes = []
-    for name in FILES:
-        target = home / ("." + name)
+    for name, destination in files.items():
+        target = home / destination
         if target.is_symlink() or target.resolve() != target:
             print("Skip link:", name)
             continue
@@ -59,9 +63,11 @@ def install(home, apply=False):
                 backup = Path(tempfile.mkdtemp(prefix=".ai-dotfiles-backup-", dir=home))
                 print("Backup:", backup.name)
             (backup / target.name).write_bytes(before)
-        target.parent.mkdir(mode=0o700, exist_ok=True)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
             f.write(content)
+        if content.startswith(b"#!"):
+            Path(f.name).chmod(0o755)
         Path(f.name).replace(target)
 
 
