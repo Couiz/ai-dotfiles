@@ -49,6 +49,18 @@ class InstallTest(unittest.TestCase):
         backup, = self.home.glob(".ai-dotfiles-backup-*")
         self.assertEqual((backup / claude.name).read_bytes(), original)
 
+    def test_local_hooks_stay_and_ours_is_replaced(self):
+        claude = self.home / ".claude/settings.json"
+        claude.parent.mkdir()
+        local = {"matcher": "Bash", "hooks": [{"type": "command", "command": "python my_review_gate.py"}]}
+        gate = {"type": "command", "command": "python ~/.claude/hooks/review_gate.py"}
+        old, mixed = {"matcher": "Bash", "hooks": [gate]}, {"matcher": "Bash", "hooks": [gate, *local["hooks"]]}
+        claude.write_text(json.dumps({"hooks": {"PreToolUse": [old, mixed], "Stop": [local]}}))
+        install(self.home, apply=True)
+        hooks = json.loads(claude.read_bytes())["hooks"]
+        shared = json.loads((ROOT / "claude/settings.json").read_bytes())["hooks"]["PreToolUse"]
+        self.assertEqual(hooks, {"PreToolUse": [local, *shared], "Stop": [local]})
+
     def test_invalid_settings_stop_before_any_writes(self):
         claude = self.home / ".claude/settings.json"
         claude.parent.mkdir()

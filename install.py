@@ -3,12 +3,18 @@
 import argparse
 import json
 import platform
+import shutil
+import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-FILES = ("claude/CLAUDE.md", "claude/settings.json", "codex/AGENTS.md", "codex/config.toml")
+FILES = (
+    "claude/CLAUDE.md", "claude/settings.json", "claude/hooks/review_gate.py",
+    "codex/AGENTS.md", "codex/config.toml", "codex/hooks.json",
+)
 WSL_FILES = {"wsl/wsb.exe": ".local/bin/wsb.exe"}
 IS_WSL = "microsoft" in platform.release().lower()
 
@@ -19,7 +25,19 @@ def merge(current, settings):
     for key, value in settings.items():
         if isinstance(value, dict):
             value = merge(current.get(key, {}), value)
+        elif isinstance(value, list):
+            value = local_hooks(current.get(key, [])) + value
         result[key] = value
+    return result
+
+
+def local_hooks(groups):
+    """Drop an earlier version of the review gate and keep every other hook."""
+    result = []
+    for group in groups:
+        hooks = [hook for hook in group["hooks"] if "/.claude/hooks/review_gate.py" not in hook.get("command", "")]
+        if hooks:
+            result.append({**group, "hooks": hooks})
     return result
 
 
@@ -74,4 +92,8 @@ def install(home, apply=False, wsl=IS_WSL):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="write changes and back up originals")
+    try:
+        subprocess.run([shutil.which("python") or "python", "-c", "import sys; sys.exit(sys.version_info < (3, 11))"], check=True)
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit("The review gate needs `python` 3.11+ on PATH. On Ubuntu, install python-is-python3.")
     install(Path.home(), parser.parse_args().apply)

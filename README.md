@@ -1,6 +1,6 @@
 # ai-dotfiles
 
-Personal Claude Code and Codex defaults for Windows and WSL. Use Python 3.11+ in each system. No packages to install.
+Personal Claude Code and Codex defaults for Windows and WSL. Use Python 3.11+ in each system, available as `python`. No packages to install.
 
 ## Install or update
 
@@ -15,10 +15,25 @@ Edit these files directly in Git. The installer only copies from the repo to the
 | [Claude instructions](claude/CLAUDE.md) | `~/.claude/CLAUDE.md` | Back up and replace |
 | [Claude settings](claude/settings.json) | `~/.claude/settings.json` | Back up and merge. Shared values win, other keys stay local |
 | [Codex instructions](codex/AGENTS.md) | `~/.codex/AGENTS.md` | Back up and replace |
+| [Review gate](claude/hooks/review_gate.py) | `~/.claude/hooks/review_gate.py`, used by both agents | Back up and replace |
+| [Codex hooks](codex/hooks.json) | `~/.codex/hooks.json` | Back up and merge. Local hooks stay |
 | [Windows Sandbox wrapper](wsl/wsb.exe) | `~/.local/bin/wsb.exe`, only in WSL | Back up and replace |
 | [Codex defaults](codex/config.toml) | `~/.codex/config.toml` | Leave untouched. Copy desired settings manually to preserve MCP and hook trust |
 
 The installer skips symlinks, including WSL links to Windows. For independent settings, use regular files in each home. To undo an update, copy the originals from the printed `.ai-dotfiles-backup-*` folder in your home back to the destinations above. Keep backups private.
+
+## Review gate
+
+An agent cannot merge a pull request until its head commit has a recorded review. The hook covers `gh pr merge` and the pull request merge tools of T3 Code and GitHub MCP servers. When it stops a merge, it tells the agent what to run. The merge must be its own command and name the reviewed commit with `--match-head-commit`, so GitHub refuses it when a newer commit arrives. Changes to auth, database, payment, or deploy files need a review from both Claude and Codex.
+
+A review is recorded as the commit status `review-gate/claude` or `review-gate/codex`. A new commit has no status, so it needs a new review.
+
+- **Codex setup**: Codex skips new hooks until you trust them. Run `codex`, type `/hooks`, and trust the hook from `hooks.json`. Repeat this in each system and after the hook changes.
+- **Merge without a review**: merge on GitHub or in your own terminal. The hook only sees agents.
+- **Turn off for all agents**: create an empty `~/.review-gate-off` file. Delete it to turn the gate on again.
+- **When something breaks**: if GitHub is unreachable, or Python or the hook fails, the merge is not blocked. A failed check shows a warning.
+- **Mentions**: a command that only mentions `gh pr merge` next to `$(...)`, a heredoc, a shell name, or a real merge is also stopped. Put the text in a file instead.
+- **Limits**: this is a reminder, not a security boundary. It does not verify that a recorded review ran, and it does not see `gh api` merges, merges inside scripts, a changed base branch, direct pushes, or commits added after `gh pr merge --auto`.
 
 ## Windows Sandbox in WSL
 

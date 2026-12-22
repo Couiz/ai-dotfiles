@@ -35,5 +35,20 @@
         "repo": "ayghri/i-have-adhd"
       }
     }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|PowerShell|mcp__.*(merge_pull_request|pull_request_merge))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -E -c \"import sys; sys.path[:] = [p for p in sys.path if p]; sys.argv[1:] = ['hook', 'claude']; import os, runpy; runpy.run_path(os.path.expanduser('~/.claude/hooks/review_gate.py'), run_name='__main__')\"",
+            "timeout": 40,
+            "statusMessage": "Checking for a pull request merge"
+          }
+        ]
+      }
+    ]
   }
 }

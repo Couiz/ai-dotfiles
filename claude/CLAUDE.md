@@ -14,6 +14,7 @@
 
 - Build the simplest correct solution that fully delivers the request: no speculative features, abstractions, options, or fallbacks. Change only what the task needs, remove what your change makes unused, and mention other problems instead of fixing them unless they block the task.
 - Before calling work done, run the checks that cover the change, or exercise it directly if there are none. Say what you ran and what you did not verify, and never report failed or unrun checks as passing.
+- Review every pull request before you merge it: run the code-review skill with `low`, or `high` for large or risky changes. Fix the real findings and review what you push afterwards. Auth, database, payment, and deploy changes also need `codex review --base origin/<base branch>`. Record each finished review with `python "$HOME/.claude/hooks/review_gate.py" mark <PR URL> <head SHA> claude` (or `codex`). Then merge with `gh pr merge <PR URL> --match-head-commit <head SHA>`. A hook stops other merges. Never record a review that did not run. Only the user may turn the hook off.
 
 # Windows Sandbox
 
