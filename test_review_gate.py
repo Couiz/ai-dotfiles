@@ -69,6 +69,8 @@ class GateTest(unittest.TestCase):
         self.mark(OLD, "claude")
         self.assertIsNone(self.run_hook(self.merge()))
         self.assertIsNone(self.run_hook(self.merge(), agent="codex"))
+        for body in ("## Summary", "Fix #12"):
+            self.assertIsNone(self.run_hook(f'gh pr merge 5 --body "{body}" --match-head-commit {OLD}'))
         self.assertIn("name the reviewed commit", self.reason("gh pr merge 5 --squash"))
         self.head = NEW  # GitHub refuses the old SHA from here on.
         self.assertIn(NEW, self.reason("gh pr merge 5 --squash"))
@@ -109,6 +111,7 @@ class GateTest(unittest.TestCase):
             "gh pr merge 5 -t \"it's done\"",
             "gh.exe pr merge 5",
             "gh pr merge --squash # merge it",
+            "# don't wait\ngh pr merge 5\n# it's done",
             "gh pr merge 5 -F - <<'EOF'\nit's merged\nEOF",
         ):
             with self.subTest(command):
@@ -149,6 +152,8 @@ class GateTest(unittest.TestCase):
             "git push && gh pr merge 5", "git push\ngh pr merge 5", "gh pr create --fill; gh pr merge",
             "gh pr merge 5; gh pr merge 6", 'for n in 1 2; do gh pr merge "$n"; done', "timeout 9 bash -c 'gh pr merge 5'",
             "gh pr merge 5 --match-head-commit $(git rev-parse HEAD)", "gh pr merge 5 --match-head-commit abc1234",
+            "/bin/bash -c 'gh pr merge 5'", 'powershell.exe -Command "gh pr merge 5"',
+            "bash <<'EOF'\ngh pr merge 5\nEOF", 'out="$(cd x && gh pr merge 5 2>&1)"',
             'echo "$(gh pr merge 5)"', "timeout 9 gh pr merge 5 # don't wait",
             "echo 5 | xargs gh pr merge", "timeout 60 gh pr merge 5", "GH_TOKEN=$T gh pr merge 5",
             "until gh pr merge 5; do sleep 9; done", "if gh pr merge 5; then ls; fi", 'bash -lc "gh pr merge 5"',
@@ -173,6 +178,8 @@ class GateTest(unittest.TestCase):
         self.mark(OLD, "codex")
         done = {"number": 5, "repository": "o/r", "expectedHeadSha": OLD}
         self.assertIsNone(self.run_hook(done, tool="mcp__t3-code__pull_request_merge"))
+        done["expected_head_sha"] = done.pop("expectedHeadSha")
+        self.assertIsNone(self.run_hook(done, tool="mcp__codex_apps__github_merge_pull_request"))
         self.assertIn("as its own command", self.reason({}, tool="mcp__t3-code__pull_request_merge"))
 
     def test_powershell_paths(self):
@@ -213,6 +220,8 @@ class CommandTest(unittest.TestCase):
             target.write_bytes(SCRIPT.read_bytes())
             env = {**os.environ, "HOME": home, "USERPROFILE": home}
             shells = [["cmd", "/c"], ["powershell", "-NoProfile", "-Command"]] if os.name == "nt" else [["sh", "-c"]]
+            for module in ("json", "runpy", "shlex"):
+                Path(home, module + ".py").write_text("raise SystemExit('loaded from the project')")
             missing = {**env, "HOME": home + "x", "USERPROFILE": home + "x"}
             for name in ("claude/settings.json", "codex/hooks.json"):
                 group, = json.loads((ROOT / name).read_text())["hooks"]["PreToolUse"]
@@ -229,7 +238,7 @@ class CommandTest(unittest.TestCase):
                         with self.subTest(name=name, shell=shell[0], text=text):
                             event = {"tool_name": "Bash", "tool_input": {"command": text}, "cwd": home}
                             line = f"{shell[0]} /c {command}" if shell[0] == "cmd" else [*shell, command]
-                            result = subprocess.run(line, input=json.dumps(event), env=env, capture_output=True, text=True)
+                            result = subprocess.run(line, input=json.dumps(event), env=env, cwd=home, capture_output=True, text=True)
                             self.assertEqual(result.returncode, 0, result.stderr)
                             self.assertIn(expected, result.stdout)
                             self.assertEqual(bool(expected), bool(result.stdout.strip()))

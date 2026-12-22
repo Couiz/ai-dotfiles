@@ -52,8 +52,8 @@ class InstallTest(unittest.TestCase):
     def test_local_hooks_stay_and_ours_is_replaced(self):
         claude = self.home / ".claude/settings.json"
         claude.parent.mkdir()
-        local = {"matcher": "Bash", "hooks": [{"type": "command", "command": "local"}]}
-        gate = {"type": "command", "command": "python review_gate.py"}
+        local = {"matcher": "Bash", "hooks": [{"type": "command", "command": "python my_review_gate.py"}]}
+        gate = {"type": "command", "command": "python ~/.claude/hooks/review_gate.py"}
         old, mixed = {"matcher": "Bash", "hooks": [gate]}, {"matcher": "Bash", "hooks": [gate, *local["hooks"]]}
         claude.write_text(json.dumps({"hooks": {"PreToolUse": [old, mixed], "Stop": [local]}}))
         install(self.home, apply=True)

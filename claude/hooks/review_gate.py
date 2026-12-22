@@ -9,7 +9,6 @@ commit, so GitHub refuses it when a newer commit arrives. The gate fails open: w
 cannot reach GitHub or breaks, the merge goes ahead with a warning.
 """
 
-import itertools
 import json
 import os
 import re
@@ -31,6 +30,8 @@ DOCS = re.compile(r"\.(md|mdx|txt)$", re.IGNORECASE)
 SHELLS = {"bash", "sh", "zsh", "eval", "pwsh", "powershell", "cmd", "wsl"}
 VALUE_FLAG = re.compile(r"-[a-zA-Z]*[bFtA]|--(body|body-file|subject|author-email)|\d*(>>?|<)")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
+COMMENT = re.compile(r"""('[^']*'|"(?:\\.|[^"\\])*")|(?<![^\s;&|()])#[^\n]*""", re.DOTALL)
+SHELL_HEREDOC = re.compile(r"\b(bash|sh|zsh)\b[^\n]*<<")
 MERGE_TEXT = r"gh(\.exe)?\s+pr\s+merge\b"
 UNCLEAR = (
     "Merge stopped: the review gate cannot tell which commit this merges. Run "
@@ -51,7 +52,7 @@ def gh(*args, cwd=None):
     )
     if result.returncode:
         if UNKNOWN.search(result.stderr):
-            raise Unclear
+            raise Unclear(result.stderr.strip())
         raise OSError(result.stderr.strip() or "gh failed")
     return result.stdout
 
@@ -59,6 +60,7 @@ def gh(*args, cwd=None):
 def split(command, escapes):
     """Split shell text into simple commands, each a list of words."""
     command = HEREDOC.sub(r"\3", command.replace("\r\n", "\n")).replace("\\\n" if escapes else "`\n", " ")
+    command = COMMENT.sub(lambda match: match[1] or "", command)
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     if not escapes:
@@ -69,14 +71,19 @@ def split(command, escapes):
             commands.append([])
         else:
             commands[-1].append(word)
-    commands = [list(itertools.takewhile(lambda word: not word.startswith("#"), words)) for words in commands]
     return [words for words in commands if words]
+
+
+def program_of(word):
+    return re.split(r"[/\\]", word)[-1].lower().removesuffix(".exe")
 
 
 def find_merge(command, cwd, escapes=True):
     """Return (selector, repo, sha, cwd) for a `gh pr merge` command, or None when there is none."""
     if "merge" not in command:
         return None
+    if SHELL_HEREDOC.search(command) and re.search(MERGE_TEXT, command):
+        raise Unclear
     try:
         commands = split(command, escapes)
     except ValueError:
@@ -86,7 +93,7 @@ def find_merge(command, cwd, escapes=True):
 
     found = None
     for index, words in enumerate(commands):
-        program = re.split(r"[/\\]", words[0])[-1].lower().removesuffix(".exe")
+        program = program_of(words[0])
         if program == "gh":
             merge = parse_gh(words[1:])
             if not merge:
@@ -98,10 +105,10 @@ def find_merge(command, cwd, escapes=True):
             found = (*merge, os.path.join(cwd, folder(before[0][-1])) if before else cwd)
             continue
         text = " ".join(words)
-        if re.search(r"\$\(\s*" + MERGE_TEXT, text):
+        if re.search(r"\$\([^()]*" + MERGE_TEXT, text):
             raise Unclear
         if program not in ("echo", "printf"):
-            if SHELLS.isdisjoint(words):  # Quoted text is only a mention unless a shell runs it.
+            if SHELLS.isdisjoint(map(program_of, words)):  # Quoted text is only a mention unless a shell runs it.
                 text = " ".join(word for word in words if " " not in word)
             if re.search(r"\b" + MERGE_TEXT, text):
                 raise Unclear
@@ -139,7 +146,7 @@ def parse_gh(words):
 
 def tool_merge(data, cwd):
     """Return the merge requested through an MCP tool."""
-    sha = data.get("expectedHeadSha")
+    sha = data.get("expectedHeadSha") or data.get("expected_head_sha")
     if data.get("url"):
         return data["url"], None, sha, cwd
     number = next((data[key] for key in ("number", "pullNumber", "pull_number", "pr_number") if data.get(key)), None)
@@ -242,8 +249,8 @@ def mark(url, sha, reviewer):
     try:
         gh("api", f"repos/{match[1]}/statuses/{sha}", "-f", "state=success",
            "-f", f"context=review-gate/{reviewer}", "-f", f"description=Code review finished by {reviewer}")
-    except Unclear:
-        sys.exit("Not recorded: GitHub does not know this commit. Push it first.")
+    except (Unclear, OSError) as error:
+        sys.exit(f"Not recorded. The commit must be pushed and you need write access. GitHub says: {error}")
     print(f"Recorded: {reviewer} reviewed {sha}.")
 
 

@@ -3,7 +3,7 @@
 import argparse
 import json
 import platform
-import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -34,7 +34,7 @@ def local_hooks(groups):
     """Drop an earlier version of the review gate and keep every other hook."""
     result = []
     for group in groups:
-        hooks = [hook for hook in group["hooks"] if "review_gate.py" not in hook.get("command", "")]
+        hooks = [hook for hook in group["hooks"] if "/.claude/hooks/review_gate.py" not in hook.get("command", "")]
         if hooks:
             result.append({**group, "hooks": hooks})
     return result
@@ -91,6 +91,8 @@ def install(home, apply=False, wsl=IS_WSL):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="write changes and back up originals")
-    if not shutil.which("python"):
-        sys.exit("The review gate runs `python`. Add that command to PATH first (Ubuntu: python-is-python3).")
+    try:
+        subprocess.run(["python", "-c", "import sys; sys.exit(sys.version_info < (3, 11))"], check=True)
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit("The review gate needs `python` 3.11+ on PATH. On Ubuntu, install python-is-python3.")
     install(Path.home(), parser.parse_args().apply)
