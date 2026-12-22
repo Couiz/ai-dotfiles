@@ -4,10 +4,12 @@
   review_gate.py mark <PR URL> <head SHA> claude|codex  record a finished review
 
 A review is recorded as the commit status `review-gate/<reviewer>`, so both agents and
-all devices see it, and a new commit starts without one. The gate fails open: when it
+all devices see it, and a new commit starts without one. The merge must name the reviewed
+commit, so GitHub refuses it when a newer commit arrives. The gate fails open: when it
 cannot reach GitHub or breaks, the merge goes ahead with a warning.
 """
 
+import itertools
 import json
 import os
 import re
@@ -19,20 +21,23 @@ from pathlib import Path
 OFF_SWITCH = Path.home() / ".review-gate-off"
 MERGE_TOOL = re.compile(r"^mcp__.*(merge_pull_request|pull_request_merge)$")
 SENSITIVE = re.compile(
-    r"(^|[/_. -])(o?auth|authn|authz|authentication|authorization|log-?in|sessions?|passwords?|permissions?"
-    r"|db|databases?|migrations?|schema|sql|payments?|billing|checkout|stripe|invoices?|subscriptions?|refunds?"
-    r"|deploy[a-z]*|workflows|dockerfile|compose|terraform|tf|k8s|helm)([/_. -]|$)",
+    r"(^|[/_. -])(o?auth|authn|authz|authenticat[a-z]*|authori[sz][a-z]*|log-?in|sessions?|passwords?|permissions?"
+    r"|db|databases?|migrations?|schemas?|sql|payments?|billing|checkout|stripe|invoices?|subscriptions?|refunds?"
+    r"|deploy[a-z]*|workflows|dockerfile|compose|terraform|tf|k8s|helm)\d*([/_. -]|$)",
     re.IGNORECASE,
 )
+WORD_START = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 DOCS = re.compile(r"\.(md|mdx|txt)$", re.IGNORECASE)
 SHELLS = {"bash", "sh", "zsh", "eval", "pwsh", "powershell", "cmd", "wsl"}
-VALUE_FLAGS = {"-b", "--body", "-F", "--body-file", "-t", "--subject", "-A", "--author-email", "--match-head-commit"}
+VALUE_FLAG = re.compile(r"-[a-zA-Z]*[bFtA]|--(body|body-file|subject|author-email)|\d*(>>?|<)")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
 MERGE_TEXT = r"gh(\.exe)?\s+pr\s+merge\b"
 UNCLEAR = (
-    "Merge stopped: the review gate cannot tell which commit this merges. Run `gh pr merge <number or URL>` "
-    "as its own command with a literal value. Only a literal `cd <folder> &&` may come before it."
+    "Merge stopped: the review gate cannot tell which commit this merges. Run "
+    "`gh pr merge <PR URL> --match-head-commit <full head SHA>` as its own command with literal values. "
+    "Only `cd <folder> &&` may come before it."
 )
+UNKNOWN = re.compile(r"Could not resolve to|no pull requests found|No commit found|HTTP 404|HTTP 422", re.IGNORECASE)
 
 
 class Unclear(Exception):
@@ -45,6 +50,8 @@ def gh(*args, cwd=None):
         capture_output=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
     )
     if result.returncode:
+        if UNKNOWN.search(result.stderr):
+            raise Unclear
         raise OSError(result.stderr.strip() or "gh failed")
     return result.stdout
 
@@ -62,17 +69,18 @@ def split(command, escapes):
             commands.append([])
         else:
             commands[-1].append(word)
+    commands = [list(itertools.takewhile(lambda word: not word.startswith("#"), words)) for words in commands]
     return [words for words in commands if words]
 
 
 def find_merge(command, cwd, escapes=True):
-    """Return (selector, repo, cwd) for a `gh pr merge` command, or None when there is none."""
+    """Return (selector, repo, sha, cwd) for a `gh pr merge` command, or None when there is none."""
     if "merge" not in command:
         return None
     try:
         commands = split(command, escapes)
     except ValueError:
-        if re.search(r"(^|[;&|(\n])\s*" + MERGE_TEXT, command):
+        if re.search(MERGE_TEXT, command):
             raise Unclear from None
         return None
 
@@ -88,12 +96,15 @@ def find_merge(command, cwd, escapes=True):
             if found or len(before) > 1 or (before and before[0][0].lower() not in ("cd", "set-location")):
                 raise Unclear
             found = (*merge, os.path.join(cwd, folder(before[0][-1])) if before else cwd)
-        elif program in ("echo", "printf"):
             continue
-        elif re.search(r"\$\(\s*" + MERGE_TEXT, " ".join(words)):
+        text = " ".join(words)
+        if re.search(r"\$\(\s*" + MERGE_TEXT, text):
             raise Unclear
-        elif re.search(r"\b" + MERGE_TEXT, " ".join(words if program in SHELLS else [w for w in words if " " not in w])):
-            raise Unclear
+        if program not in ("echo", "printf"):
+            if SHELLS.isdisjoint(words):  # Quoted text is only a mention unless a shell runs it.
+                text = " ".join(word for word in words if " " not in word)
+            if re.search(r"\b" + MERGE_TEXT, text):
+                raise Unclear
     return found
 
 
@@ -105,8 +116,8 @@ def folder(path):
 
 
 def parse_gh(words):
-    """Return (selector, repo) when the arguments of gh are a pull request merge."""
-    names, repo = [], None
+    """Return (selector, repo, sha) when the arguments of gh are a pull request merge."""
+    names, repo, sha = [], None, None
     words = iter(words)
     for word in words:
         if word in ("-h", "--help", "--disable-auto"):
@@ -115,31 +126,36 @@ def parse_gh(words):
             repo = next(words, None)
         elif match := re.match(r"(?:--repo=|-R=?)(.+)", word):
             repo = match[1]
-        elif word in VALUE_FLAGS or re.fullmatch(r"\d*(>>?|<)", word):
+        elif word == "--match-head-commit":
+            sha = next(words, "")
+        elif word.startswith("--match-head-commit="):
+            sha = word.partition("=")[2]
+        elif VALUE_FLAG.fullmatch(word):
             next(words, None)
         elif not re.match(r"-|\d*[<>]", word):
             names.append(word)
-    return (names[2] if len(names) > 2 else None, repo) if names[:2] == ["pr", "merge"] else None
+    return (names[2] if len(names) > 2 else None, repo, sha) if names[:2] == ["pr", "merge"] else None
 
 
 def tool_merge(data, cwd):
     """Return the merge requested through an MCP tool."""
+    sha = data.get("expectedHeadSha")
     if data.get("url"):
-        return data["url"], None, cwd
+        return data["url"], None, sha, cwd
     number = next((data[key] for key in ("number", "pullNumber", "pull_number", "pr_number") if data.get(key)), None)
     repo = next((data[key] for key in ("repository", "repository_full_name", "repo_full_name") if data.get(key)), None)
-    if not repo and data.get("owner") and data.get("repo"):
-        repo = f"{data['owner']}/{data['repo']}"
+    if not repo and data.get("repo"):
+        repo = f"{data['owner']}/{data['repo']}" if data.get("owner") else data["repo"]
     if not number:
         raise Unclear
-    return str(number), repo, cwd
+    return str(number), repo, sha, cwd
 
 
 def reviewers_of(repo, sha):
-    """Return who reviewed exactly this commit."""
+    """Return which of the two agents reviewed exactly this commit."""
     names = gh("api", f"repos/{repo}/commits/{sha}/status?per_page=100",
                "--jq", '.statuses[] | select(.state == "success") | .context')
-    return {name.removeprefix("review-gate/") for name in names.split() if name.startswith("review-gate/")}
+    return {name for name in ("claude", "codex") if f"review-gate/{name}" in names.split()}
 
 
 def view(selector, repo=None, cwd=None):
@@ -147,25 +163,27 @@ def view(selector, repo=None, cwd=None):
     return json.loads(gh(*args, "--json", "number,url,headRefOid,baseRefName", cwd=cwd))
 
 
-def check(agent, selector, repo, cwd):
-    """Return why this merge must wait, or None when the head commit is reviewed."""
+def check(agent, selector, repo, sha, cwd):
+    """Return why this merge must wait, or None when it names a reviewed commit."""
     if repo or "://" in (selector or ""):
         cwd = None
     elif not os.path.isdir(cwd):
         raise Unclear
-    if re.search(r"[$`*]", (selector or "") + (repo or "")):
+    if sha is not None and not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise Unclear
     pull = view(selector, repo, cwd)
-    slug, sha, base = "/".join(pull["url"].split("/")[3:5]), pull["headRefOid"], pull["baseRefName"]
+    slug, base = "/".join(pull["url"].split("/")[3:5]), pull["baseRefName"]
+    named, sha = sha, sha or pull["headRefOid"]
     files = gh("api", "--paginate", f"repos/{slug}/pulls/{pull['number']}/files?per_page=100",
                "--jq", ".[] | .filename, (.previous_filename // empty)")
     sensitive = [name for name in files.splitlines()
-                 if SENSITIVE.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)) and not DOCS.search(name)]
+                 if SENSITIVE.search(WORD_START.sub("_", name)) and not DOCS.search(name)]
     done = reviewers_of(slug, sha)
     other = "codex" if agent == "claude" else "claude"
     missing = [name for name in (agent, other) if name not in done] if sensitive else ([] if done else [agent])
+    merge = f"`gh pr merge {pull['url']} --match-head-commit {sha}`, plus your usual flags"
     if not missing:
-        return None
+        return None if named else f"Merge stopped: name the reviewed commit. Run {merge}."
 
     level = "high" if sensitive else "low"
     how = {
@@ -173,7 +191,7 @@ def check(agent, selector, repo, cwd):
         "claude": f"the code-review skill with `{level} origin/{base}...HEAD`" if agent == "claude"
         else f"`claude -p \"/code-review {level} origin/{base}...HEAD\"`",
     }
-    reason = f"Merge stopped: pull request #{pull['number']} has no recorded review of its head commit {sha}."
+    reason = f"Merge stopped: pull request #{pull['number']} has no recorded review of commit {sha}."
     if sensitive:
         reason += f" It touches auth, database, payment or deploy files (such as {sensitive[0]}), so both Claude and Codex must review it."
     return "\n".join([
@@ -182,7 +200,7 @@ def check(agent, selector, repo, cwd):
         "2. Fix the real findings and push. After a push, review the new commits too and use the new head SHA below.",
         "3. Record each finished review:",
         *(f'   python "$HOME/.claude/hooks/review_gate.py" mark {pull["url"]} {sha} {name}' for name in missing),
-        "4. Retry the merge.",
+        f"4. Merge with {merge}.",
         "Never record a review that did not run, and do not merge another way. Only the user may skip this: "
         "they merge it themselves or create the file ~/.review-gate-off.",
     ])
@@ -218,15 +236,15 @@ def hook(agent, event):
 
 
 def mark(url, sha, reviewer):
-    if reviewer not in ("claude", "codex"):
-        sys.exit("The reviewer must be claude or codex.")
-    pull = view(url)
-    if pull["headRefOid"] != sha:
-        sys.exit(f"Not recorded: the head is now {pull['headRefOid']}. Review the new commits first.")
-    slug = "/".join(pull["url"].split("/")[3:5])
-    gh("api", f"repos/{slug}/statuses/{sha}", "-f", "state=success",
-       "-f", f"context=review-gate/{reviewer}", "-f", f"description=Code review finished by {reviewer}")
-    print(f"Recorded: {reviewer} reviewed #{pull['number']} at {sha}.")
+    match = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/\d+", url)
+    if not match or not re.fullmatch(r"[0-9a-f]{40}", sha) or reviewer not in ("claude", "codex"):
+        sys.exit("Usage: review_gate.py mark <PR URL> <full head SHA> claude|codex")
+    try:
+        gh("api", f"repos/{match[1]}/statuses/{sha}", "-f", "state=success",
+           "-f", f"context=review-gate/{reviewer}", "-f", f"description=Code review finished by {reviewer}")
+    except Unclear:
+        sys.exit("Not recorded: GitHub does not know this commit. Push it first.")
+    print(f"Recorded: {reviewer} reviewed {sha}.")
 
 
 if __name__ == "__main__":

@@ -53,8 +53,9 @@ class InstallTest(unittest.TestCase):
         claude = self.home / ".claude/settings.json"
         claude.parent.mkdir()
         local = {"matcher": "Bash", "hooks": [{"type": "command", "command": "local"}]}
-        old = {"matcher": "Bash", "hooks": [{"type": "command", "command": "python review_gate.py"}]}
-        claude.write_text(json.dumps({"hooks": {"PreToolUse": [old, local], "Stop": [local]}}))
+        gate = {"type": "command", "command": "python review_gate.py"}
+        old, mixed = {"matcher": "Bash", "hooks": [gate]}, {"matcher": "Bash", "hooks": [gate, *local["hooks"]]}
+        claude.write_text(json.dumps({"hooks": {"PreToolUse": [old, mixed], "Stop": [local]}}))
         install(self.home, apply=True)
         hooks = json.loads(claude.read_bytes())["hooks"]
         shared = json.loads((ROOT / "claude/settings.json").read_bytes())["hooks"]["PreToolUse"]

@@ -25,9 +25,18 @@ def merge(current, settings):
         if isinstance(value, dict):
             value = merge(current.get(key, {}), value)
         elif isinstance(value, list):
-            # Hook lists: keep local hooks and replace an earlier version of ours.
-            value = [item for item in current.get(key, []) if "review_gate.py" not in json.dumps(item)] + value
+            value = local_hooks(current.get(key, [])) + value
         result[key] = value
+    return result
+
+
+def local_hooks(groups):
+    """Drop an earlier version of the review gate and keep every other hook."""
+    result = []
+    for group in groups:
+        hooks = [hook for hook in group["hooks"] if "review_gate.py" not in hook.get("command", "")]
+        if hooks:
+            result.append({**group, "hooks": hooks})
     return result
 
 

@@ -17,6 +17,7 @@ spec = importlib.util.spec_from_file_location("review_gate", SCRIPT)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 
+REAL_GH = gate.gh
 OLD, NEW = "a" * 40, "b" * 40
 URL = "https://github.com/o/r/pull/5"
 
@@ -55,28 +56,38 @@ class GateTest(unittest.TestCase):
         self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
         return output["hookSpecificOutput"]["permissionDecisionReason"]
 
+    def merge(self, sha=OLD):
+        return f"gh pr merge 5 --squash --match-head-commit {sha}"
+
     def mark(self, sha, reviewer):
         with contextlib.redirect_stdout(io.StringIO()):
             gate.mark(URL, sha, reviewer)
 
     def test_review_then_new_commit(self):
-        self.assertIn(OLD, self.reason("gh pr merge 5 --squash"))
+        self.assertIn(f"--match-head-commit {OLD}", self.reason("gh pr merge 5 --squash"))
+        self.assertIn(OLD, self.reason(self.merge()))
         self.mark(OLD, "claude")
-        self.assertIsNone(self.run_hook("gh pr merge 5 --squash"))
-        self.assertIsNone(self.run_hook("gh pr merge 5", agent="codex"))
-        self.head = NEW
+        self.assertIsNone(self.run_hook(self.merge()))
+        self.assertIsNone(self.run_hook(self.merge(), agent="codex"))
+        self.assertIn("name the reviewed commit", self.reason("gh pr merge 5 --squash"))
+        self.head = NEW  # GitHub refuses the old SHA from here on.
         self.assertIn(NEW, self.reason("gh pr merge 5 --squash"))
+        self.assertIn(NEW, self.reason(self.merge(NEW)))
 
-    def test_mark_refuses_an_old_head_and_unknown_reviewer(self):
-        self.head = NEW
-        for args in ((OLD, "claude"), (NEW, "me")):
+    def test_mark_refuses_bad_arguments(self):
+        for args in ((URL, OLD, "me"), (URL, OLD[:7], "claude"), ("5", OLD, "claude")):
             with self.assertRaises(SystemExit):
-                self.mark(*args)
+                gate.mark(*args)
         self.assertEqual(self.statuses, {})
+
+    def test_other_statuses_do_not_count(self):
+        self.statuses[OLD] = ["review-gate/other", "ci"]
+        self.assertIn("no recorded review", self.reason(self.merge()))
 
     def test_sensitive_changes_need_both(self):
         for name in ("src/auth/login.ts", "db/001.sql", "app/billing.py", "deploy/run.sh", ".github/workflows/ci.yml",
-                     "src/AuthService.ts", "src/loginForm.tsx", "docker-compose.yml", "infra/main.tf"):
+                     "src/AuthService.ts", "src/loginForm.tsx", "docker-compose.yml", "infra/main.tf",
+                     "src/oauth2.py", "src/OAuth2Client.ts", "DBClient.py", "authenticate.ts", "schemas/user.ts"):
             with self.subTest(name):
                 self.files, self.statuses = ["a.py", name], {}
                 self.assertIn("both Claude and Codex", self.reason("gh pr merge 5"))
@@ -85,7 +96,7 @@ class GateTest(unittest.TestCase):
                 self.assertIn("codex review --base origin/main", reason)
                 self.assertNotIn("/code-review", reason)
                 self.mark(OLD, "codex")
-                self.assertIsNone(self.run_hook("gh pr merge 5"))
+                self.assertIsNone(self.run_hook(self.merge()))
         for name in ("docs/auth.md", "src/author.py", "src/dbl.py", "src/sessional.py"):
             self.files, self.statuses = [name], {}
             self.assertNotIn("both Claude", self.reason("gh pr merge 5"))
@@ -97,6 +108,7 @@ class GateTest(unittest.TestCase):
             "cd . && gh pr merge 5 --auto && git pull",
             "gh pr merge 5 -t \"it's done\"",
             "gh.exe pr merge 5",
+            "gh pr merge --squash # merge it",
             "gh pr merge 5 -F - <<'EOF'\nit's merged\nEOF",
         ):
             with self.subTest(command):
@@ -118,6 +130,7 @@ class GateTest(unittest.TestCase):
 
     def test_selector_repo_and_folder(self):
         for command in ("gh pr merge -R o/r --body 'x y' my-branch", "gh pr merge my-branch -Ro/r",
+                        "gh pr merge -sb 'Ship it' my-branch --repo o/r",
                         "cd $DIR && gh pr merge my-branch \\\n  --repo=o/r"):
             with self.subTest(command):
                 self.calls.clear()
@@ -134,7 +147,9 @@ class GateTest(unittest.TestCase):
         self.calls.clear()
         for command in (
             "git push && gh pr merge 5", "git push\ngh pr merge 5", "gh pr create --fill; gh pr merge",
-            "gh pr merge 5; gh pr merge 6", 'for n in 1 2; do gh pr merge "$n"; done', "gh pr merge $N",
+            "gh pr merge 5; gh pr merge 6", 'for n in 1 2; do gh pr merge "$n"; done', "timeout 9 bash -c 'gh pr merge 5'",
+            "gh pr merge 5 --match-head-commit $(git rev-parse HEAD)", "gh pr merge 5 --match-head-commit abc1234",
+            'echo "$(gh pr merge 5)"', "timeout 9 gh pr merge 5 # don't wait",
             "echo 5 | xargs gh pr merge", "timeout 60 gh pr merge 5", "GH_TOKEN=$T gh pr merge 5",
             "until gh pr merge 5; do sleep 9; done", "if gh pr merge 5; then ls; fi", 'bash -lc "gh pr merge 5"',
             'x="$(gh pr merge 5)"', "$r = gh pr merge 5", "cd $DIR && gh pr merge", "cd missing && gh pr merge 5",
@@ -147,13 +162,17 @@ class GateTest(unittest.TestCase):
     def test_merge_tools(self):
         for tool, data, expected in (
             ("mcp__t3-code__pull_request_merge", {"number": 5, "repository": "o/r"}, ("5", "-R", "o/r")),
-            ("mcp__t3-code__pull_request_merge", {"url": URL}, (URL, "--json")),
+            ("mcp__t3-code__pull_request_merge", {"url": URL, "expectedHeadSha": OLD}, (URL, "--json")),
+            ("mcp__x__merge_pull_request", {"repo": "o/r", "pull_number": 5}, ("5", "-R", "o/r")),
             ("mcp__github__merge_pull_request", {"owner": "o", "repo": "r", "pullNumber": 5}, ("5", "-R", "o/r")),
         ):
             with self.subTest(tool):
                 self.calls.clear()
                 self.assertIn(OLD, self.reason(data, tool=tool))
                 self.assertEqual(self.calls[0][0][2:2 + len(expected)], expected)
+        self.mark(OLD, "codex")
+        done = {"number": 5, "repository": "o/r", "expectedHeadSha": OLD}
+        self.assertIsNone(self.run_hook(done, tool="mcp__t3-code__pull_request_merge"))
         self.assertIn("as its own command", self.reason({}, tool="mcp__t3-code__pull_request_merge"))
 
     def test_powershell_paths(self):
@@ -168,6 +187,14 @@ class GateTest(unittest.TestCase):
             output = self.run_hook("gh pr merge 5")
         self.assertEqual(list(output), ["systemMessage"])
         self.assertIn("no network", output["systemMessage"])
+
+    def test_unknown_pull_request_is_not_an_outage(self):
+        for stderr, expected in (("no pull requests found", gate.Unclear), ("HTTP 404: Not Found", gate.Unclear),
+                                 ("could not resolve host: api.github.com", OSError)):
+            result = subprocess.CompletedProcess([], 1, "", stderr)
+            with self.subTest(stderr), mock.patch.object(gate.subprocess, "run", return_value=result):
+                with self.assertRaises(expected):
+                    REAL_GH("pr", "view")
 
     def test_off_switch(self):
         self.off.touch()
@@ -186,6 +213,7 @@ class CommandTest(unittest.TestCase):
             target.write_bytes(SCRIPT.read_bytes())
             env = {**os.environ, "HOME": home, "USERPROFILE": home}
             shells = [["cmd", "/c"], ["powershell", "-NoProfile", "-Command"]] if os.name == "nt" else [["sh", "-c"]]
+            missing = {**env, "HOME": home + "x", "USERPROFILE": home + "x"}
             for name in ("claude/settings.json", "codex/hooks.json"):
                 group, = json.loads((ROOT / name).read_text())["hooks"]["PreToolUse"]
                 for tool in ("Bash", "mcp__t3-code__pull_request_merge", "mcp__github__merge_pull_request"):
@@ -193,9 +221,11 @@ class CommandTest(unittest.TestCase):
                 self.assertFalse(re.search(group["matcher"], "Edit"))
                 command = group["hooks"][0]["command"]
                 for shell in shells:
-                    if "claude/" in name and shell[0] == "cmd":
-                        continue  # Claude Code uses Git Bash or PowerShell.
-                    for text, expected in (("gh pr merge $N", "deny"), ("git status", "")):
+                    with self.subTest("missing script must not block", name=name, shell=shell[0]):
+                        line = f"{shell[0]} /c {command}" if shell[0] == "cmd" else [*shell, command]
+                        code = subprocess.run(line, input="{}", env=missing, capture_output=True, text=True).returncode
+                        self.assertNotIn(code, (0, 2))
+                    for text, expected in (("git push && gh pr merge 5", "deny"), ("git status", "")):
                         with self.subTest(name=name, shell=shell[0], text=text):
                             event = {"tool_name": "Bash", "tool_input": {"command": text}, "cwd": home}
                             line = f"{shell[0]} /c {command}" if shell[0] == "cmd" else [*shell, command]

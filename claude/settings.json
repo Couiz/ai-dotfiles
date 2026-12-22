@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python \"$HOME/.claude/hooks/review_gate.py\" hook claude",
+            "command": "python -c \"import os, runpy, sys; sys.argv[1:] = ['hook', 'claude']; runpy.run_path(os.path.expanduser('~/.claude/hooks/review_gate.py'), run_name='__main__')\"",
             "timeout": 40,
             "statusMessage": "Checking for a pull request merge"
           }

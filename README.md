@@ -24,7 +24,7 @@ The installer skips symlinks, including WSL links to Windows. For independent se
 
 ## Review gate
 
-An agent cannot merge a pull request until its head commit has a recorded review. The hook covers `gh pr merge` and the pull request merge tools of T3 Code and GitHub MCP servers. When it stops a merge, it tells the agent what to run. The merge must be its own command with a literal pull request, so a push in the same command cannot slip through. Changes to auth, database, payment, or deploy files need a review from both Claude and Codex.
+An agent cannot merge a pull request until its head commit has a recorded review. The hook covers `gh pr merge` and the pull request merge tools of T3 Code and GitHub MCP servers. When it stops a merge, it tells the agent what to run. The merge must be its own command and name the reviewed commit with `--match-head-commit`, so GitHub refuses it when a newer commit arrives. Changes to auth, database, payment, or deploy files need a review from both Claude and Codex.
 
 A review is recorded as the commit status `review-gate/claude` or `review-gate/codex`. A new commit has no status, so it needs a new review.
 
@@ -32,7 +32,7 @@ A review is recorded as the commit status `review-gate/claude` or `review-gate/c
 - **Merge without a review**: merge on GitHub or in your own terminal. The hook only sees agents.
 - **Turn off for all agents**: create an empty `~/.review-gate-off` file. Delete it to turn the gate on again.
 - **When something breaks**: if GitHub is unreachable, or Python or the hook fails, the merge is not blocked. A failed check shows a warning.
-- **Limits**: this is a reminder, not a security boundary. It does not verify that a recorded review ran, and it does not see `gh api` merges, direct pushes, or commits added after `gh pr merge --auto`.
+- **Limits**: this is a reminder, not a security boundary. It does not verify that a recorded review ran, and it does not see `gh api` merges, merges inside scripts, direct pushes, or commits added after `gh pr merge --auto`.
 
 ## Windows Sandbox in WSL
 
