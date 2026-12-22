@@ -36,7 +36,7 @@ PLAIN_MERGE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 # With these, quoted text can run as code.
-RUNS_TEXT = re.compile(r"\$\(|(?<![^\s;&|()=])\$['\"]|`|<<|(?<![\w.])(bash|sh|zsh|eval|iex|invoke-expression|pwsh|powershell|cmd|wsl|ssh|xargs)\b", re.IGNORECASE)
+RUNS_TEXT = re.compile(r"\$\(|\$['\"](?=[^\s;&|)])|`|<<|(?<![\w.])(bash|sh|zsh|eval|iex|invoke-expression|pwsh|powershell|cmd|wsl|ssh|xargs)\b", re.IGNORECASE)
 COMMENT = r"(?<![^\s;&|()])#[^\n]*"
 QUOTED = re.compile(r"""\\.|(?P<quoted>'[^']*'|"(?:\\.|[^"\\])*")|(""" + COMMENT + ")", re.DOTALL)
 QUOTED_POWERSHELL = re.compile(r"""(?P<quoted>'[^']*'|"[^"]*")|(""" + COMMENT + ")")
@@ -44,7 +44,7 @@ UNCLEAR = (
     "Merge stopped: the review gate cannot tell which commit this merges. Run "
     "`gh pr merge <PR URL> --match-head-commit <full head SHA>` as its own command with literal values. "
     "Only `cd <folder> &&` may come before it. If you only mention the command, put that text in a file "
-    "with your edit tool and pass the file, for example with `git commit -F` or `--body-file`."
+    "with your edit tool and pass the file, for example with `git commit -F` or `--body-file`, or reword it."
 )
 UNKNOWN = re.compile(r"Could not resolve to|no pull requests found|No commit found|HTTP 404|HTTP 422", re.IGNORECASE)
 
@@ -76,7 +76,7 @@ def without_quotes(command, escapes):
             text = match["quoted"][1:-1]
             if program_of(text) == "gh":
                 return "gh"
-            return "_" if re.search(r"[\s#]", text) else text  # A quoted single word is still a word.
+            return "_" if re.search(r"[\s#;&|()]", text) else text  # A quoted single word is still a word.
         return re.sub("[\"']", "", match[0])
     return (QUOTED if escapes else QUOTED_POWERSHELL).sub(replace, command)
 
