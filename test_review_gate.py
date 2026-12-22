@@ -160,6 +160,7 @@ class GateTest(unittest.TestCase):
             'x="$(gh pr merge 5)"', "$r = gh pr merge 5", "cd $DIR && gh pr merge 5", "cd missing && gh pr merge 5",
             "gh pr merge 5 -b 'oops", "GH_TOKEN=x gh pr merge 5", "echo gh pr merge 5",
             "# don't wait\ngh pr merge 5\n# it's done", "# merge now \\\ngh pr merge 5",
+            "git commit -m $' it\\'s' && gh pr merge 5 -t 'Ship it'",
             'gh pr merge 5 -t "a;b" # --disable-auto', "git commit -m$'it\\'s' && gh pr merge 5 -t 'Ship it'",
             "gh pr merge 5 # no --disable-auto", f"gh pr merge 5 # --match-head-commit {OLD}",
             f"gh pr merge 5 --match-head-commit {OLD} && bash -c 'gh pr merge 6'", '"/usr/bin/gh" pr merge 5',

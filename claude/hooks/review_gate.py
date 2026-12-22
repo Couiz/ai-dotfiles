@@ -36,9 +36,9 @@ PLAIN_MERGE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 # With these, quoted text can run as code.
-RUNS_TEXT = re.compile(r"\$\(|\$['\"](?=[^\s;&|)])|`|<<|(?<![\w.])(bash|sh|zsh|eval|iex|invoke-expression|pwsh|powershell|cmd|wsl|ssh|xargs)\b", re.IGNORECASE)
+RUNS_TEXT = re.compile(r"\$\(|`|<<|(?<![\w.])(bash|sh|zsh|eval|iex|invoke-expression|pwsh|powershell|cmd|wsl|ssh|xargs)\b", re.IGNORECASE)
 COMMENT = r"(?<![^\s;&|()])#[^\n]*"
-QUOTED = re.compile(r"""\\.|(?P<quoted>'[^']*'|"(?:\\.|[^"\\])*")|(""" + COMMENT + ")", re.DOTALL)
+QUOTED = re.compile(r"""\\.|(?P<quoted>\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*")|(""" + COMMENT + ")", re.DOTALL)
 QUOTED_POWERSHELL = re.compile(r"""(?P<quoted>'[^']*'|"[^"]*")|(""" + COMMENT + ")")
 UNCLEAR = (
     "Merge stopped: the review gate cannot tell which commit this merges. Run "
@@ -73,7 +73,7 @@ def without_quotes(command, escapes):
     """Drop quoted text. Keep comments, but not their quotes, so an apostrophe there pairs with nothing."""
     def replace(match):
         if match["quoted"]:
-            text = match["quoted"][1:-1]
+            text = match["quoted"].removeprefix("$")[1:-1]
             if program_of(text) == "gh":
                 return "gh"
             return "_" if re.search(r"[\s#;&|()]", text) else text  # A quoted single word is still a word.
