@@ -3,6 +3,8 @@
 import argparse
 import json
 import platform
+import shutil
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
@@ -22,6 +24,9 @@ def merge(current, settings):
     for key, value in settings.items():
         if isinstance(value, dict):
             value = merge(current.get(key, {}), value)
+        elif isinstance(value, list):
+            # Hook lists: keep local hooks and replace an earlier version of ours.
+            value = [item for item in current.get(key, []) if "review_gate.py" not in json.dumps(item)] + value
         result[key] = value
     return result
 
@@ -77,4 +82,6 @@ def install(home, apply=False, wsl=IS_WSL):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="write changes and back up originals")
+    if not shutil.which("python"):
+        sys.exit("The review gate runs `python`. Add that command to PATH first (Ubuntu: python-is-python3).")
     install(Path.home(), parser.parse_args().apply)

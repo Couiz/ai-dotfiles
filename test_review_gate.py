@@ -32,7 +32,7 @@ class GateTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def fake_gh(self, *args, cwd=None, env=None):
+    def fake_gh(self, *args, cwd=None):
         self.calls.append((args, cwd))
         if args[:2] == ("pr", "view"):
             return json.dumps({"number": 5, "url": URL, "headRefOid": self.head, "baseRefName": "main"})
@@ -75,7 +75,8 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.statuses, {})
 
     def test_sensitive_changes_need_both(self):
-        for name in ("src/auth/login.ts", "db/001.sql", "app/billing.py", "deploy/run.sh", ".github/workflows/ci.yml"):
+        for name in ("src/auth/login.ts", "db/001.sql", "app/billing.py", "deploy/run.sh", ".github/workflows/ci.yml",
+                     "src/AuthService.ts", "src/loginForm.tsx", "docker-compose.yml", "infra/main.tf"):
             with self.subTest(name):
                 self.files, self.statuses = ["a.py", name], {}
                 self.assertIn("both Claude and Codex", self.reason("gh pr merge 5"))
@@ -93,14 +94,9 @@ class GateTest(unittest.TestCase):
         for command in (
             "gh pr merge",
             "gh pr merge -s -d 5 2>&1 | tail -3",
-            "cd . && gh pr checks 5 && gh pr merge 5 --auto",
-            "git push\ngh pr merge 5",
-            "GH_TOKEN=x gh pr merge 5",
-            "if true; then gh pr merge 5; fi",
-            'bash -lc "gh pr merge 5"',
+            "cd . && gh pr merge 5 --auto && git pull",
             "gh pr merge 5 -t \"it's done\"",
             "gh.exe pr merge 5",
-            "echo $(gh pr merge 5)",
             "gh pr merge 5 -F - <<'EOF'\nit's merged\nEOF",
         ):
             with self.subTest(command):
@@ -111,6 +107,8 @@ class GateTest(unittest.TestCase):
             "ls", "git merge main", "gh pr view 5", "gh pr merge --help", "gh pr merge 5 --disable-auto",
             'git commit -m "Gate gh pr merge"', "echo gh pr merge 5", "rg 'gh pr merge' docs",
             "cat > x <<EOF\ngh pr merge 5\nEOF", "git commit -m 'merge", "",
+            'gh pr create --body "Stops \\`gh pr merge\\` early"',
+            "git commit -m \"$(cat <<'EOF'\nStop gh pr merge\nEOF\n)\"",
         ):
             with self.subTest(command):
                 self.assertIsNone(self.run_hook(command))
@@ -119,16 +117,31 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_selector_repo_and_folder(self):
-        self.run_hook("cd sub && gh pr merge -R o/r --body 'x y' my-branch")
-        args, cwd = self.calls[0]
-        self.assertEqual(args[:5], ("pr", "view", "my-branch", "-R", "o/r"))
-        self.assertEqual(Path(cwd), Path.cwd() / "sub")
-
-    def test_unclear_targets(self):
-        for command in ('for n in 1 2; do gh pr merge "$n"; done', "echo 5 | xargs gh pr merge",
-                        "cd $DIR && gh pr merge", "gh pr merge 5 -b 'oops"):
+        for command in ("gh pr merge -R o/r --body 'x y' my-branch", "gh pr merge my-branch -Ro/r",
+                        "cd $DIR && gh pr merge my-branch \\\n  --repo=o/r"):
             with self.subTest(command):
-                self.assertIn("literal value", self.reason(command))
+                self.calls.clear()
+                self.reason(command)
+                args, cwd = self.calls[0]
+                self.assertEqual(args[:5], ("pr", "view", "my-branch", "-R", "o/r"))
+                self.assertIsNone(cwd)
+        self.calls.clear()
+        self.reason("cd claude && gh pr merge 5")
+        self.assertEqual(Path(self.calls[0][1]), Path.cwd() / "claude")
+
+    def test_unclear_merges(self):
+        self.mark(OLD, "claude")
+        self.calls.clear()
+        for command in (
+            "git push && gh pr merge 5", "git push\ngh pr merge 5", "gh pr create --fill; gh pr merge",
+            "gh pr merge 5; gh pr merge 6", 'for n in 1 2; do gh pr merge "$n"; done', "gh pr merge $N",
+            "echo 5 | xargs gh pr merge", "timeout 60 gh pr merge 5", "GH_TOKEN=$T gh pr merge 5",
+            "until gh pr merge 5; do sleep 9; done", "if gh pr merge 5; then ls; fi", 'bash -lc "gh pr merge 5"',
+            'x="$(gh pr merge 5)"', "$r = gh pr merge 5", "cd $DIR && gh pr merge", "cd missing && gh pr merge 5",
+            "gh pr merge 5 -b 'oops",
+        ):
+            with self.subTest(command):
+                self.assertIn("as its own command", self.reason(command))
         self.assertEqual(self.calls, [])
 
     def test_merge_tools(self):
@@ -141,11 +154,14 @@ class GateTest(unittest.TestCase):
                 self.calls.clear()
                 self.assertIn(OLD, self.reason(data, tool=tool))
                 self.assertEqual(self.calls[0][0][2:2 + len(expected)], expected)
-        self.assertIn("literal value", self.reason({}, tool="mcp__t3-code__pull_request_merge"))
+        self.assertIn("as its own command", self.reason({}, tool="mcp__t3-code__pull_request_merge"))
 
     def test_powershell_paths(self):
-        self.assertIn(OLD, self.reason(r"cd C:\work\repo; gh pr merge 5", tool="PowerShell"))
-        self.assertIn(r"C:\work\repo", self.calls[0][1])
+        with mock.patch.object(gate.os.path, "isdir", return_value=True):
+            self.assertIn(OLD, self.reason("cd C:\\work\\repo; gh pr merge `\n  5", tool="PowerShell"))
+        args, cwd = self.calls[0]
+        self.assertEqual(args[2], "5")
+        self.assertIn(r"C:\work\repo", cwd)
 
     def test_fails_open_with_a_warning(self):
         with mock.patch.object(gate, "gh", side_effect=OSError("no network")):
@@ -155,7 +171,8 @@ class GateTest(unittest.TestCase):
 
     def test_off_switch(self):
         self.off.touch()
-        self.assertEqual(list(self.run_hook("gh pr merge 5")), ["systemMessage"])
+        for command in ("gh pr merge 5", "timeout 60 gh pr merge 5"):
+            self.assertEqual(list(self.run_hook(command)), ["systemMessage"])
         self.assertIsNone(self.run_hook("ls"))
 
 

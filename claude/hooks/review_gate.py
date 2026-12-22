@@ -19,28 +19,29 @@ from pathlib import Path
 OFF_SWITCH = Path.home() / ".review-gate-off"
 MERGE_TOOL = re.compile(r"^mcp__.*(merge_pull_request|pull_request_merge)$")
 SENSITIVE = re.compile(
-    r"(^|[/_.-])(o?auth|authn|authz|authentication|authorization|log-?in|sessions?|passwords?|permissions?|db|databases?|migrations?|schema|sql"
-    r"|payments?|billing|checkout|stripe|invoices?|deploy[a-z]*|workflows|dockerfile|terraform)([/_.-]|$)",
+    r"(^|[/_. -])(o?auth|authn|authz|authentication|authorization|log-?in|sessions?|passwords?|permissions?"
+    r"|db|databases?|migrations?|schema|sql|payments?|billing|checkout|stripe|invoices?|subscriptions?|refunds?"
+    r"|deploy[a-z]*|workflows|dockerfile|compose|terraform|tf|k8s|helm)([/_. -]|$)",
     re.IGNORECASE,
 )
 DOCS = re.compile(r"\.(md|mdx|txt)$", re.IGNORECASE)
-KEYWORDS = {"do", "then", "else", "!", "{", "time", "sudo", "command", "env", "exec", "nohup"}
-SHELLS = {"bash", "sh", "zsh", "pwsh", "powershell"}
+SHELLS = {"bash", "sh", "zsh", "eval", "pwsh", "powershell", "cmd", "wsl"}
 VALUE_FLAGS = {"-b", "--body", "-F", "--body-file", "-t", "--subject", "-A", "--author-email", "--match-head-commit"}
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
+MERGE_TEXT = r"gh(\.exe)?\s+pr\s+merge\b"
 UNCLEAR = (
-    "Merge stopped: the review gate cannot tell which pull request this is. "
-    "Run `gh pr merge <number or URL>` with a literal value, one pull request per command."
+    "Merge stopped: the review gate cannot tell which commit this merges. Run `gh pr merge <number or URL>` "
+    "as its own command with a literal value. Only a literal `cd <folder> &&` may come before it."
 )
 
 
 class Unclear(Exception):
-    """The command merges something, but not a pull request we can name."""
+    """The command merges something, but not a pull request we can check up front."""
 
 
-def gh(*args, cwd=None, env=None):
+def gh(*args, cwd=None):
     result = subprocess.run(
-        ["gh", *args], cwd=cwd, env={**os.environ, **(env or {})}, timeout=8,
+        ["gh", *args], cwd=cwd, timeout=8,
         capture_output=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
     )
     if result.returncode:
@@ -50,7 +51,8 @@ def gh(*args, cwd=None, env=None):
 
 def split(command, escapes):
     """Split shell text into simple commands, each a list of words."""
-    lexer = shlex.shlex(HEREDOC.sub(r"\3", command), posix=True, punctuation_chars=";&|()\n")
+    command = HEREDOC.sub(r"\3", command.replace("\r\n", "\n")).replace("\\\n" if escapes else "`\n", " ")
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     if not escapes:
         lexer.escape = ""
@@ -63,42 +65,43 @@ def split(command, escapes):
     return [words for words in commands if words]
 
 
-def find_merges(command, cwd, escapes=True):
-    """Return (selector, repo, cwd, env) for every `gh pr merge` in a shell command."""
+def find_merge(command, cwd, escapes=True):
+    """Return (selector, repo, cwd) for a `gh pr merge` command, or None when there is none."""
     if "merge" not in command:
-        return []
+        return None
     try:
         commands = split(command, escapes)
     except ValueError:
-        if re.search(r"(^|[;&|(\n])\s*gh(\.exe)?\s+pr\s+merge\b", command):
+        if re.search(r"(^|[;&|(\n])\s*" + MERGE_TEXT, command):
             raise Unclear from None
-        return []
+        return None
 
-    merges = []
-    for words in commands:
-        env = {}
-        while words and (words[0] in KEYWORDS or re.match(r"^\w+=", words[0])):
-            word = words.pop(0)
-            if "=" in word:
-                name, _, env[name] = word.partition("=")
-        if not words:
-            continue
+    found = None
+    for index, words in enumerate(commands):
         program = re.split(r"[/\\]", words[0])[-1].lower().removesuffix(".exe")
-        if program in ("cd", "pushd", "set-location") and len(words) > 1:
-            target = re.sub(r"^/([a-zA-Z])(?=/|$)", r"\1:/", words[-1]) if os.name == "nt" else words[-1]
-            cwd = os.path.join(cwd, os.path.expanduser(target))
-        elif program in SHELLS:
-            for flag, script in zip(words[1:], words[2:]):
-                if re.fullmatch(r"-\w*c|-command", flag, re.IGNORECASE):
-                    merges += find_merges(script, cwd, escapes)
-                    break
-        elif program in ("xargs", "timeout") and re.search(r"\bgh(\.exe)? pr merge\b", " ".join(words)):
-            raise Unclear
-        elif program == "gh":
+        if program == "gh":
             merge = parse_gh(words[1:])
-            if merge:
-                merges.append((*merge, cwd, env))
-    return merges
+            if not merge:
+                continue
+            # Anything that runs first, such as a push, could change what gets merged.
+            before = commands[:index]
+            if found or len(before) > 1 or (before and before[0][0].lower() not in ("cd", "set-location")):
+                raise Unclear
+            found = (*merge, os.path.join(cwd, folder(before[0][-1])) if before else cwd)
+        elif program in ("echo", "printf"):
+            continue
+        elif re.search(r"\$\(\s*" + MERGE_TEXT, " ".join(words)):
+            raise Unclear
+        elif re.search(r"\b" + MERGE_TEXT, " ".join(words if program in SHELLS else [w for w in words if " " not in w])):
+            raise Unclear
+    return found
+
+
+def folder(path):
+    """Turn the argument of cd into a path that Python understands."""
+    if os.name == "nt":
+        path = re.sub(r"^/([a-zA-Z])(?=/|$)", r"\1:/", path)
+    return os.path.expanduser(path)
 
 
 def parse_gh(words):
@@ -110,8 +113,8 @@ def parse_gh(words):
             return None
         if word in ("-R", "--repo"):
             repo = next(words, None)
-        elif word.startswith("--repo="):
-            repo = word.partition("=")[2]
+        elif match := re.match(r"(?:--repo=|-R=?)(.+)", word):
+            repo = match[1]
         elif word in VALUE_FLAGS or re.fullmatch(r"\d*(>>?|<)", word):
             next(words, None)
         elif not re.match(r"-|\d*[<>]", word):
@@ -122,14 +125,14 @@ def parse_gh(words):
 def tool_merge(data, cwd):
     """Return the merge requested through an MCP tool."""
     if data.get("url"):
-        return data["url"], None, cwd, {}
+        return data["url"], None, cwd
     number = next((data[key] for key in ("number", "pullNumber", "pull_number", "pr_number") if data.get(key)), None)
     repo = next((data[key] for key in ("repository", "repository_full_name", "repo_full_name") if data.get(key)), None)
     if not repo and data.get("owner") and data.get("repo"):
         repo = f"{data['owner']}/{data['repo']}"
     if not number:
         raise Unclear
-    return str(number), repo, cwd, {}
+    return str(number), repo, cwd
 
 
 def reviewers_of(repo, sha):
@@ -139,20 +142,25 @@ def reviewers_of(repo, sha):
     return {name.removeprefix("review-gate/") for name in names.split() if name.startswith("review-gate/")}
 
 
-def view(selector, repo, cwd, env):
+def view(selector, repo=None, cwd=None):
     args = ["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else [])]
-    return json.loads(gh(*args, "--json", "number,url,headRefOid,baseRefName", cwd=cwd, env=env))
+    return json.loads(gh(*args, "--json", "number,url,headRefOid,baseRefName", cwd=cwd))
 
 
-def check(agent, selector, repo, cwd, env):
+def check(agent, selector, repo, cwd):
     """Return why this merge must wait, or None when the head commit is reviewed."""
-    if any(mark in part for part in (selector or "", repo or "", "" if repo or "://" in (selector or "") else cwd)
-           for mark in "$`"):
-        return UNCLEAR
-    pull = view(selector, repo, cwd, env)
+    if repo or "://" in (selector or ""):
+        cwd = None
+    elif not os.path.isdir(cwd):
+        raise Unclear
+    if re.search(r"[$`*]", (selector or "") + (repo or "")):
+        raise Unclear
+    pull = view(selector, repo, cwd)
     slug, sha, base = "/".join(pull["url"].split("/")[3:5]), pull["headRefOid"], pull["baseRefName"]
-    files = gh("api", "--paginate", f"repos/{slug}/pulls/{pull['number']}/files?per_page=100", "--jq", ".[].filename")
-    sensitive = [name for name in files.splitlines() if SENSITIVE.search(name) and not DOCS.search(name)]
+    files = gh("api", "--paginate", f"repos/{slug}/pulls/{pull['number']}/files?per_page=100",
+               "--jq", ".[] | .filename, (.previous_filename // empty)")
+    sensitive = [name for name in files.splitlines()
+                 if SENSITIVE.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)) and not DOCS.search(name)]
     done = reviewers_of(slug, sha)
     other = "codex" if agent == "claude" else "claude"
     missing = [name for name in (agent, other) if name not in done] if sensitive else ([] if done else [agent])
@@ -185,34 +193,34 @@ def hook(agent, event):
     tool, data, cwd = event.get("tool_name", ""), event.get("tool_input") or {}, event.get("cwd") or os.getcwd()
     try:
         if MERGE_TOOL.search(tool):
-            merges = [tool_merge(data, cwd)]
+            merge = tool_merge(data, cwd)
         elif tool in ("Bash", "PowerShell"):
             powershell = tool == "PowerShell" or (os.name == "nt" and agent == "codex")
-            merges = find_merges(data.get("command") or "", cwd, escapes=not powershell)
+            merge = find_merge(data.get("command") or "", cwd, escapes=not powershell)
         else:
             return None
-        if not merges:
+        if not merge:
             return None
-        if OFF_SWITCH.exists():
-            return {"systemMessage": f"Review gate is off. Delete {OFF_SWITCH} to turn it on."}
-        reasons = [reason for merge in merges if (reason := check(agent, *merge))]
+        reason = None if OFF_SWITCH.exists() else check(agent, *merge)
     except Unclear:
-        reasons = [UNCLEAR]
+        reason = UNCLEAR
     except Exception as error:
         return {"systemMessage": f"Review gate could not check this merge and let it through: {error}"}
-    if not reasons:
+    if OFF_SWITCH.exists():
+        return {"systemMessage": f"Review gate is off. Delete {OFF_SWITCH} to turn it on."}
+    if not reason:
         return None
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": "\n\n".join(reasons),
+        "permissionDecisionReason": reason,
     }}
 
 
 def mark(url, sha, reviewer):
     if reviewer not in ("claude", "codex"):
         sys.exit("The reviewer must be claude or codex.")
-    pull = view(url, None, None, None)
+    pull = view(url)
     if pull["headRefOid"] != sha:
         sys.exit(f"Not recorded: the head is now {pull['headRefOid']}. Review the new commits first.")
     slug = "/".join(pull["url"].split("/")[3:5])

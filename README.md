@@ -1,6 +1,6 @@
 # ai-dotfiles
 
-Personal Claude Code and Codex defaults for Windows and WSL. Use Python 3.11+ in each system. No packages to install.
+Personal Claude Code and Codex defaults for Windows and WSL. Use Python 3.11+ in each system, available as `python`. No packages to install.
 
 ## Install or update
 
@@ -16,7 +16,7 @@ Edit these files directly in Git. The installer only copies from the repo to the
 | [Claude settings](claude/settings.json) | `~/.claude/settings.json` | Back up and merge. Shared values win, other keys stay local |
 | [Codex instructions](codex/AGENTS.md) | `~/.codex/AGENTS.md` | Back up and replace |
 | [Review gate](claude/hooks/review_gate.py) | `~/.claude/hooks/review_gate.py`, used by both agents | Back up and replace |
-| [Codex hooks](codex/hooks.json) | `~/.codex/hooks.json` | Back up and merge. Shared values win, so keep local `PreToolUse` hooks in another file |
+| [Codex hooks](codex/hooks.json) | `~/.codex/hooks.json` | Back up and merge. Local hooks stay |
 | [Windows Sandbox wrapper](wsl/wsb.exe) | `~/.local/bin/wsb.exe`, only in WSL | Back up and replace |
 | [Codex defaults](codex/config.toml) | `~/.codex/config.toml` | Leave untouched. Copy desired settings manually to preserve MCP and hook trust |
 
@@ -24,7 +24,7 @@ The installer skips symlinks, including WSL links to Windows. For independent se
 
 ## Review gate
 
-An agent cannot merge a pull request until its head commit has a recorded review. The hook covers `gh pr merge` and the pull request merge tools of T3 Code and GitHub MCP servers. When it stops a merge, it tells the agent what to run. Changes to auth, database, payment, or deploy files need a review from both Claude and Codex.
+An agent cannot merge a pull request until its head commit has a recorded review. The hook covers `gh pr merge` and the pull request merge tools of T3 Code and GitHub MCP servers. When it stops a merge, it tells the agent what to run. The merge must be its own command with a literal pull request, so a push in the same command cannot slip through. Changes to auth, database, payment, or deploy files need a review from both Claude and Codex.
 
 A review is recorded as the commit status `review-gate/claude` or `review-gate/codex`. A new commit has no status, so it needs a new review.
 
