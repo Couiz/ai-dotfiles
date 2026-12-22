@@ -36,7 +36,7 @@ PLAIN_MERGE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 # With these, quoted text can run as code.
-RUNS_TEXT = re.compile(r"\$[('\"]|`|<<|(?<![\w.])(bash|sh|zsh|eval|pwsh|powershell|cmd|wsl|ssh|xargs)\b", re.IGNORECASE)
+RUNS_TEXT = re.compile(r"\$\(|(?<![^\s;&|()=])\$['\"]|`|<<|(?<![\w.])(bash|sh|zsh|eval|iex|invoke-expression|pwsh|powershell|cmd|wsl|ssh|xargs)\b", re.IGNORECASE)
 COMMENT = r"(?<![^\s;&|()])#[^\n]*"
 QUOTED = re.compile(r"""\\.|(?P<quoted>'[^']*'|"(?:\\.|[^"\\])*")|(""" + COMMENT + ")", re.DOTALL)
 QUOTED_POWERSHELL = re.compile(r"""(?P<quoted>'[^']*'|"[^"]*")|(""" + COMMENT + ")")
@@ -76,7 +76,7 @@ def without_quotes(command, escapes):
             text = match["quoted"][1:-1]
             if program_of(text) == "gh":
                 return "gh"
-            return "_" if re.search(r"\s", text) else text  # A quoted single word is still a word.
+            return "_" if re.search(r"[\s#]", text) else text  # A quoted single word is still a word.
         return re.sub("[\"']", "", match[0])
     return (QUOTED if escapes else QUOTED_POWERSHELL).sub(replace, command)
 
@@ -91,8 +91,11 @@ def find_merge(command, cwd, escapes=True):
         if RUNS_TEXT.search(command) or re.search(MERGE, without_quotes(command, escapes), re.IGNORECASE):
             raise Unclear
         return None  # Only mentioned in quotes.
-    if re.search(COMMENT, without_quotes(plain[2], escapes)):
-        raise Unclear  # Quotes are gone after lexing, so a comment would look like arguments.
+    if len(re.findall(MERGE, command, re.IGNORECASE)) > 1:
+        raise Unclear
+    # Quotes are gone after lexing, so a comment would look like arguments.
+    if re.search(COMMENT, re.split(r"[;&|\n]", without_quotes(plain[2], escapes))[0]):
+        raise Unclear
 
     lexer = shlex.shlex(plain[2], posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
@@ -106,8 +109,6 @@ def find_merge(command, cwd, escapes=True):
             words.append(word)
     except ValueError:
         raise Unclear from None
-    if re.search(MERGE, lexer.instream.read(), re.IGNORECASE):
-        raise Unclear
     merge = parse_gh(words[1:])
     if merge and plain[1]:
         cwd = os.path.join(cwd, folder(plain[1].strip("\"'")))

@@ -32,7 +32,7 @@ A review is recorded as the commit status `review-gate/claude` or `review-gate/c
 - **Merge without a review**: merge on GitHub or in your own terminal. The hook only sees agents.
 - **Turn off for all agents**: create an empty `~/.review-gate-off` file. Delete it to turn the gate on again.
 - **When something breaks**: if GitHub is unreachable, or Python or the hook fails, the merge is not blocked. A failed check shows a warning.
-- **Mentions**: a command that only mentions `gh pr merge` next to `$(...)`, a heredoc, or a shell name is also stopped. Put the text in a file instead.
+- **Mentions**: a command that only mentions `gh pr merge` next to `$(...)`, a heredoc, a shell name, or a real merge is also stopped. Put the text in a file instead.
 - **Limits**: this is a reminder, not a security boundary. It does not verify that a recorded review ran, and it does not see `gh api` merges, merges inside scripts, a changed base branch, direct pushes, or commits added after `gh pr merge --auto`.
 
 ## Windows Sandbox in WSL
