@@ -1,0 +1,192 @@
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from install import ROOT
+
+SCRIPT = ROOT / "claude/hooks/review_gate.py"
+spec = importlib.util.spec_from_file_location("review_gate", SCRIPT)
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+
+OLD, NEW = "a" * 40, "b" * 40
+URL = "https://github.com/o/r/pull/5"
+
+
+class GateTest(unittest.TestCase):
+    def setUp(self):
+        self.head, self.files, self.statuses, self.calls = OLD, ["src/app.py"], {}, []
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.off = Path(tmp.name) / "off"
+        for name, value in (("gh", self.fake_gh), ("OFF_SWITCH", self.off)):
+            patch = mock.patch.object(gate, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def fake_gh(self, *args, cwd=None, env=None):
+        self.calls.append((args, cwd))
+        if args[:2] == ("pr", "view"):
+            return json.dumps({"number": 5, "url": URL, "headRefOid": self.head, "baseRefName": "main"})
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if "/files" in path:
+            return "\n".join(self.files)
+        if "/statuses/" in path:
+            context = next(arg for arg in args if arg.startswith("context=")).partition("=")[2]
+            self.statuses.setdefault(path.rpartition("/")[2], []).append(context)
+            return ""
+        return "\n".join(self.statuses.get(path.split("/")[4], []))
+
+    def run_hook(self, command, agent="claude", tool="Bash"):
+        data = {"command": command} if isinstance(command, str) else command
+        return gate.hook(agent, {"tool_name": tool, "tool_input": data, "cwd": os.getcwd()})
+
+    def reason(self, *args, **kwargs):
+        output = self.run_hook(*args, **kwargs)
+        self.assertIsNotNone(output, args)
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+        return output["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def mark(self, sha, reviewer):
+        with contextlib.redirect_stdout(io.StringIO()):
+            gate.mark(URL, sha, reviewer)
+
+    def test_review_then_new_commit(self):
+        self.assertIn(OLD, self.reason("gh pr merge 5 --squash"))
+        self.mark(OLD, "claude")
+        self.assertIsNone(self.run_hook("gh pr merge 5 --squash"))
+        self.assertIsNone(self.run_hook("gh pr merge 5", agent="codex"))
+        self.head = NEW
+        self.assertIn(NEW, self.reason("gh pr merge 5 --squash"))
+
+    def test_mark_refuses_an_old_head_and_unknown_reviewer(self):
+        self.head = NEW
+        for args in ((OLD, "claude"), (NEW, "me")):
+            with self.assertRaises(SystemExit):
+                self.mark(*args)
+        self.assertEqual(self.statuses, {})
+
+    def test_sensitive_changes_need_both(self):
+        for name in ("src/auth/login.ts", "db/001.sql", "app/billing.py", "deploy/run.sh", ".github/workflows/ci.yml"):
+            with self.subTest(name):
+                self.files, self.statuses = ["a.py", name], {}
+                self.assertIn("both Claude and Codex", self.reason("gh pr merge 5"))
+                self.mark(OLD, "claude")
+                reason = self.reason("gh pr merge 5")
+                self.assertIn("codex review --base origin/main", reason)
+                self.assertNotIn("/code-review", reason)
+                self.mark(OLD, "codex")
+                self.assertIsNone(self.run_hook("gh pr merge 5"))
+        for name in ("docs/auth.md", "src/author.py", "src/dbl.py", "src/sessional.py"):
+            self.files, self.statuses = [name], {}
+            self.assertNotIn("both Claude", self.reason("gh pr merge 5"))
+
+    def test_finds_merges(self):
+        for command in (
+            "gh pr merge",
+            "gh pr merge -s -d 5 2>&1 | tail -3",
+            "cd . && gh pr checks 5 && gh pr merge 5 --auto",
+            "git push\ngh pr merge 5",
+            "GH_TOKEN=x gh pr merge 5",
+            "if true; then gh pr merge 5; fi",
+            'bash -lc "gh pr merge 5"',
+            "gh pr merge 5 -t \"it's done\"",
+            "gh.exe pr merge 5",
+            "echo $(gh pr merge 5)",
+            "gh pr merge 5 -F - <<'EOF'\nit's merged\nEOF",
+        ):
+            with self.subTest(command):
+                self.assertIn("no recorded review", self.reason(command))
+
+    def test_leaves_other_commands_alone(self):
+        for command in (
+            "ls", "git merge main", "gh pr view 5", "gh pr merge --help", "gh pr merge 5 --disable-auto",
+            'git commit -m "Gate gh pr merge"', "echo gh pr merge 5", "rg 'gh pr merge' docs",
+            "cat > x <<EOF\ngh pr merge 5\nEOF", "git commit -m 'merge", "",
+        ):
+            with self.subTest(command):
+                self.assertIsNone(self.run_hook(command))
+        self.assertIsNone(self.run_hook({"file_path": "merge"}, tool="Edit"))
+        self.assertIsNone(self.run_hook({"number": 5}, tool="mcp__t3-code__pull_request_read"))
+        self.assertEqual(self.calls, [])
+
+    def test_selector_repo_and_folder(self):
+        self.run_hook("cd sub && gh pr merge -R o/r --body 'x y' my-branch")
+        args, cwd = self.calls[0]
+        self.assertEqual(args[:5], ("pr", "view", "my-branch", "-R", "o/r"))
+        self.assertEqual(Path(cwd), Path.cwd() / "sub")
+
+    def test_unclear_targets(self):
+        for command in ('for n in 1 2; do gh pr merge "$n"; done', "echo 5 | xargs gh pr merge",
+                        "cd $DIR && gh pr merge", "gh pr merge 5 -b 'oops"):
+            with self.subTest(command):
+                self.assertIn("literal value", self.reason(command))
+        self.assertEqual(self.calls, [])
+
+    def test_merge_tools(self):
+        for tool, data, expected in (
+            ("mcp__t3-code__pull_request_merge", {"number": 5, "repository": "o/r"}, ("5", "-R", "o/r")),
+            ("mcp__t3-code__pull_request_merge", {"url": URL}, (URL, "--json")),
+            ("mcp__github__merge_pull_request", {"owner": "o", "repo": "r", "pullNumber": 5}, ("5", "-R", "o/r")),
+        ):
+            with self.subTest(tool):
+                self.calls.clear()
+                self.assertIn(OLD, self.reason(data, tool=tool))
+                self.assertEqual(self.calls[0][0][2:2 + len(expected)], expected)
+        self.assertIn("literal value", self.reason({}, tool="mcp__t3-code__pull_request_merge"))
+
+    def test_powershell_paths(self):
+        self.assertIn(OLD, self.reason(r"cd C:\work\repo; gh pr merge 5", tool="PowerShell"))
+        self.assertIn(r"C:\work\repo", self.calls[0][1])
+
+    def test_fails_open_with_a_warning(self):
+        with mock.patch.object(gate, "gh", side_effect=OSError("no network")):
+            output = self.run_hook("gh pr merge 5")
+        self.assertEqual(list(output), ["systemMessage"])
+        self.assertIn("no network", output["systemMessage"])
+
+    def test_off_switch(self):
+        self.off.touch()
+        self.assertEqual(list(self.run_hook("gh pr merge 5")), ["systemMessage"])
+        self.assertIsNone(self.run_hook("ls"))
+
+
+class CommandTest(unittest.TestCase):
+    """Run the configured commands the way each client does."""
+
+    def test_installed_commands(self):
+        with tempfile.TemporaryDirectory() as home:
+            target = Path(home, ".claude/hooks/review_gate.py")
+            target.parent.mkdir(parents=True)
+            target.write_bytes(SCRIPT.read_bytes())
+            env = {**os.environ, "HOME": home, "USERPROFILE": home}
+            shells = [["cmd", "/c"], ["powershell", "-NoProfile", "-Command"]] if os.name == "nt" else [["sh", "-c"]]
+            for name in ("claude/settings.json", "codex/hooks.json"):
+                group, = json.loads((ROOT / name).read_text())["hooks"]["PreToolUse"]
+                for tool in ("Bash", "mcp__t3-code__pull_request_merge", "mcp__github__merge_pull_request"):
+                    self.assertTrue(re.search(group["matcher"], tool))
+                self.assertFalse(re.search(group["matcher"], "Edit"))
+                command = group["hooks"][0]["command"]
+                for shell in shells:
+                    if "claude/" in name and shell[0] == "cmd":
+                        continue  # Claude Code uses Git Bash or PowerShell.
+                    for text, expected in (("gh pr merge $N", "deny"), ("git status", "")):
+                        with self.subTest(name=name, shell=shell[0], text=text):
+                            event = {"tool_name": "Bash", "tool_input": {"command": text}, "cwd": home}
+                            line = f"{shell[0]} /c {command}" if shell[0] == "cmd" else [*shell, command]
+                            result = subprocess.run(line, input=json.dumps(event), env=env, capture_output=True, text=True)
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertIn(expected, result.stdout)
+                            self.assertEqual(bool(expected), bool(result.stdout.strip()))
+
+
+if __name__ == "__main__":
+    unittest.main()

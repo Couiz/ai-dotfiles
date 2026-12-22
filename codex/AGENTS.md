@@ -14,6 +14,7 @@ Other agents may work in parallel worktrees. Leave changes, branches, stashes, a
 
 - Build the simplest correct solution that fully delivers the request: no speculative features, abstractions, options, or fallbacks. Change only what the task needs, remove what your change makes unused, and mention other problems instead of fixing them unless they block the task.
 - Before calling work done, run the checks that cover the change, or exercise it directly if there are none. Say what you ran and what you did not verify, and never report failed or unrun checks as passing.
+- Review every pull request before you merge it: run `codex review --base origin/<base branch>`. Fix the real findings and review what you push afterwards. Auth, database, payment, and deploy changes also need `claude -p "/code-review high origin/<base branch>...HEAD"`. Record each finished review with `python "$HOME/.claude/hooks/review_gate.py" mark <PR URL> <head SHA> codex` (or `claude`). A hook stops the merge while the head commit has no record. Never record a review that did not run. Only the user may turn the hook off.
 
 ## Windows Sandbox
 

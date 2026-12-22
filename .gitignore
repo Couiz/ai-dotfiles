@@ -8,12 +8,16 @@
 !/claude/
 !/claude/CLAUDE.md
 !/claude/settings.json
+!/claude/hooks/
+!/claude/hooks/review_gate.py
 !/codex/
 !/codex/AGENTS.md
 !/codex/config.toml
+!/codex/hooks.json
 !/.github/
 !/.github/workflows/
 !/.github/workflows/check.yml
 !/wsl/
 !/wsl/wsb.exe
 !/test_wsb.py
+!/test_review_gate.py

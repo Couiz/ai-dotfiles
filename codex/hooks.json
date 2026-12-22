@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|mcp__.*(merge_pull_request|pull_request_merge))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -c \"import os, runpy, sys; sys.argv[1:] = ['hook', 'codex']; runpy.run_path(os.path.expanduser('~/.claude/hooks/review_gate.py'), run_name='__main__')\"",
+            "timeout": 40,
+            "statusMessage": "Checking for a pull request merge"
+          }
+        ]
+      }
+    ]
+  }
+}

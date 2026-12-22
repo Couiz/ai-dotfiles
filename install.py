@@ -8,7 +8,10 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-FILES = ("claude/CLAUDE.md", "claude/settings.json", "codex/AGENTS.md", "codex/config.toml")
+FILES = (
+    "claude/CLAUDE.md", "claude/settings.json", "claude/hooks/review_gate.py",
+    "codex/AGENTS.md", "codex/config.toml", "codex/hooks.json",
+)
 WSL_FILES = {"wsl/wsb.exe": ".local/bin/wsb.exe"}
 IS_WSL = "microsoft" in platform.release().lower()
 
