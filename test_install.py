@@ -1,9 +1,10 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from install import FILES, ROOT, install
+from install import FILES, ROOT, WSL_FILES, install
 
 
 class InstallTest(unittest.TestCase):
@@ -20,6 +21,16 @@ class InstallTest(unittest.TestCase):
             self.assertEqual((self.home / ("." + name)).read_bytes(), (ROOT / name).read_bytes())
         install(self.home, apply=True)
         self.assertFalse(list(self.home.glob(".ai-dotfiles-backup-*")))
+
+    def test_wrapper_only_in_wsl(self):
+        (name, destination), = WSL_FILES.items()
+        target = self.home / destination
+        install(self.home, apply=True, wsl=False)
+        self.assertFalse(target.exists())
+        install(self.home, apply=True, wsl=True)
+        self.assertEqual(target.read_bytes(), (ROOT / name).read_bytes())
+        if os.name == "posix":
+            self.assertTrue(os.access(target, os.X_OK))
 
     def test_existing_settings_and_backup(self):
         claude = self.home / ".claude/settings.json"

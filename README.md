@@ -15,9 +15,14 @@ Edit these files directly in Git. The installer only copies from the repo to the
 | [Claude instructions](claude/CLAUDE.md) | `~/.claude/CLAUDE.md` | Back up and replace |
 | [Claude settings](claude/settings.json) | `~/.claude/settings.json` | Back up and merge. Shared values win, other keys stay local |
 | [Codex instructions](codex/AGENTS.md) | `~/.codex/AGENTS.md` | Back up and replace |
+| [Windows Sandbox wrapper](wsl/wsb.exe) | `~/.local/bin/wsb.exe`, only in WSL | Back up and replace |
 | [Codex defaults](codex/config.toml) | `~/.codex/config.toml` | Leave untouched. Copy desired settings manually to preserve MCP and hook trust |
 
 The installer skips symlinks, including WSL links to Windows. For independent settings, use regular files in each home. To undo an update, copy the originals from the printed `.ai-dotfiles-backup-*` folder in your home back to the destinations above. Keep backups private.
+
+## Windows Sandbox in WSL
+
+The wrapper runs the real `wsb.exe` from `/mnt/c`, because a call from a Linux folder hangs the sandbox service. It also waits until 15 seconds have passed since the last `wsb.exe stop`. Each time it steps in, it prints one line to stderr, so agents learn the rule. `~/.local/bin` must come before the Windows folders in `PATH`. A call with the full Windows path skips the wrapper.
 
 ## Device setup
 
